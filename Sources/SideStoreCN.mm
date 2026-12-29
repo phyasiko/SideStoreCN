@@ -54,15 +54,12 @@ static NSUInteger SCNMaxKeyLength = 0;
 static BOOL SCNExternalJSONFound = NO;
 
 static const NSUInteger SCNSwiftUITextBridgeVersion = 3;
-static const NSUInteger SCNSwiftUIFontBridgeVersion = 1;
+static const NSUInteger SCNSwiftUIFontBridgeVersion = 2;
 static const NSUInteger SCNMaxExternalJSONBytes = 8 * 1024 * 1024;
 
 /// Per-thread recursion guards for the two localization layers.
 static thread_local int SCNBundleHookDepth = 0;
 static thread_local int SCNCFHookDepth = 0;
-
-typedef NSString *(*SCNSwiftUITranslationCallback)(NSString *);
-static SCNSwiftUITranslationCallback SCNSwiftUICallback = NULL;
 
 #pragma mark - Paths & Process Detection
 
@@ -333,8 +330,13 @@ static NSString *SCNTranslate(NSString *input) {
 
     NSUInteger len = input.length;
     if (len <= SCNMaxKeyLength) {
-        NSString *hit = SCNDictionary[input];
-        if (hit.length > 0) return hit;
+        // Fast reject: every key is ASCII except three typographic-quote keys
+        // starting with U+201C, so already-localized CJK text skips hashing.
+        unichar first = [input characterAtIndex:0];
+        if (first < 128 || first == 0x201C) {
+            NSString *hit = SCNDictionary[input];
+            if (hit.length > 0) return hit;
+        }
     }
 
     // Bounded whitespace tolerance for storyboard / attributed strings.
@@ -398,25 +400,6 @@ extern "C" void SCNNotifySwiftUIFontBridge(void) {
     });
 }
 
-static NSString *SCNSwiftUIBridgeCallback(NSString *key) {
-    if (key.length == 0) return key;
-    NSString *translated = SCNTranslate(key);
-    if (translated != nil && ![translated isEqualToString:key]) {
-        SCNRecordSwiftUIBridgeHit(key);
-    }
-    return translated;
-}
-
-extern "C" void SCNRegisterSwiftUICallback(SCNSwiftUITranslationCallback callback) {
-    SCNSwiftUICallback = callback;
-}
-
-extern "C" NSString *SCNTranslateSwiftUIKey(NSString *key) {
-    if (key == nil) return nil;
-    if (SCNSwiftUICallback != NULL) return SCNSwiftUICallback(key);
-    return SCNTranslate(key);
-}
-
 #pragma mark - Bundle Filter
 
 /// Only translate while SideStore is the running guest, and only for the main
@@ -448,6 +431,7 @@ static IMP SCNOriginalLocalized = NULL;
 static IMP SCNOriginalLabelSetText = NULL;
 static IMP SCNOriginalLabelSetAttributedText = NULL;
 static IMP SCNOriginalLabelAwake = NULL;
+static IMP SCNOriginalLabelDidMoveToWindow = NULL;
 static IMP SCNOriginalCellAwake = NULL;
 static IMP SCNOriginalButtonSetTitle = NULL;
 static IMP SCNOriginalButtonSetAttributedTitle = NULL;
@@ -618,41 +602,77 @@ static BOOL SCNShouldHideVersionOverlayLabel(UILabel *label, NSString *text) {
     return YES;
 }
 
-/// SideStore's Settings.storyboard credits section mixes weights: the four role
-/// labels (Developers / UI Designer / Asset Designer / Licenses) are regular
-/// 17pt while the three value labels beside them (SideStore Team, Fabian
-/// (thdev), Chris (LitRitt)) are semibold 17pt. Normalize all seven to regular
-/// 17pt so the whole credits block shares one weight; leave all other text
-/// untouched here.
-static BOOL SCNIsCreditsBlockText(NSString *text) {
+/// Settings typography policy (all SideStore storyboard labels are 17 pt):
+///   - account field labels (Name / Email / Type)         -> Medium (same as list rows)
+///   - credits role labels (Developers / UI Designer /
+///     Asset Designer / Licenses)                         -> Medium (same as list rows)
+///   - credits value labels (SideStore Team / Fabian /
+///     Chris)                                             -> Regular
+///   - top-level list rows inside SettingsViewController
+///     (boldSystem 17pt)                                  -> Medium
+/// Labels are matched by final (translated) text plus 17 pt size; every other
+/// label leaves after one point-size comparison.
+static NSSet<NSString *> *SCNAccountFieldTexts(void) {
+    static NSSet<NSString *> *texts;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        texts = [NSSet setWithArray:@[@"名称", @"电子邮箱", @"类型",
+                                      @"Name", @"Email", @"Type"]];
+    });
+    return texts;
+}
+
+static NSSet<NSString *> *SCNCreditsRoleTexts(void) {
     static NSSet<NSString *> *texts;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         texts = [NSSet setWithArray:@[@"开发者", @"界面设计器", @"资源设计器", @"许可证",
-                                      @"Developers", @"UI Designer", @"Asset Designer", @"Licenses",
-                                      @"SideStore 团队", @"SideStore Team",
-                                      @"Fabian (thdev)", @"Chris (LitRitt)"]];
+                                      @"Developers", @"UI Designer", @"Asset Designer", @"Licenses"]];
     });
-    return text.length > 0 && [texts containsObject:text];
+    return texts;
 }
 
-static void SCNMatchCreditsRowFontIfNeeded(UILabel *label) {
-    if (!SCNEnabled || !SCNIsSideStoreProcess()) return;
-    if (!SCNIsCreditsBlockText(label.text)) return;
-    UIFont *font = label.font;
-    if (font == nil) return;
-    UIFont *regular = [UIFont systemFontOfSize:font.pointSize];
-    if (regular != nil && ![font isEqual:regular]) label.font = regular;
+static NSSet<NSString *> *SCNCreditsValueTexts(void) {
+    static NSSet<NSString *> *texts;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        texts = [NSSet setWithArray:@[@"SideStore 团队", @"SideStore Team",
+                                      @"Fabian (thdev)", @"Chris (LitRitt)"]];
+    });
+    return texts;
+}
+
+/// Cached target fonts: avoids allocating a new UIFont on every setText call.
+static UIFont *SCNMedium17Font(void) {
+    static UIFont *font;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        font = [UIFont systemFontOfSize:17 weight:UIFontWeightMedium];
+    });
+    return font;
+}
+
+static UIFont *SCNRegular17Font(void) {
+    static UIFont *font;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        font = [UIFont systemFontOfSize:17];
+    });
+    return font;
+}
+
+static BOOL SCNFontIsSize17(UIFont *font) {
+    if (font == nil) return NO;
+    CGFloat size = font.pointSize;
+    return size >= 16.99 && size <= 17.01;
 }
 
 /// True when `font` is the default bold system font at the settings-list row
 /// size (17pt). Other bold sizes (navigation titles, headers) are left alone.
 static BOOL SCNIsBoldSystem17Font(UIFont *font) {
-    if (font == nil) return NO;
-    CGFloat size = font.pointSize;
-    if (size < 16.99 || size > 17.01) return NO;
+    if (!SCNFontIsSize17(font)) return NO;
     if ((font.fontDescriptor.symbolicTraits & UIFontDescriptorTraitBold) == 0) return NO;
-    UIFont *systemBold = [UIFont boldSystemFontOfSize:size];
+    UIFont *systemBold = [UIFont boldSystemFontOfSize:17];
     return [font isEqual:systemBold] || [font.fontName isEqualToString:systemBold.fontName];
 }
 
@@ -672,21 +692,28 @@ static BOOL SCNIsSettingsController(UIViewController *vc) {
     return [NSStringFromClass([vc class]) containsString:@"SettingsViewController"];
 }
 
-/// Settings list rows are boldSystem 17pt in SideStore's storyboard. Switch
-/// only those rows (inside SettingsViewController) to 17pt medium weight.
-static void SCNNormalizeSettingsListFontIfNeeded(UILabel *label) {
-    if (!SCNEnabled || !SCNIsSideStoreProcess()) return;
-    if (SCNIsCreditsBlockText(label.text)) return;
-    UIFont *font = label.font;
-    if (!SCNIsBoldSystem17Font(font)) return;
-    UIFont *medium = [UIFont systemFontOfSize:font.pointSize weight:UIFontWeightMedium];
-    if (medium != nil && ![font isEqual:medium]) label.font = medium;
-}
-
 static void SCNNormalizeLabelFontIfNeeded(UILabel *label) {
-    SCNMatchCreditsRowFontIfNeeded(label);
-    if (SCNIsSettingsController(SCNOwningViewController(label))) {
-        SCNNormalizeSettingsListFontIfNeeded(label);
+    UIFont *font = label.font;
+    if (!SCNFontIsSize17(font)) return;  // fast path: only 17pt labels are ever touched
+    if (!SCNEnabled || !SCNIsSideStoreProcess()) return;
+
+    NSString *text = label.text;
+    if (text.length > 0) {
+        if ([SCNCreditsValueTexts() containsObject:text]) {
+            if (![font isEqual:SCNRegular17Font()]) label.font = SCNRegular17Font();
+            return;
+        }
+        if ([SCNAccountFieldTexts() containsObject:text] ||
+            [SCNCreditsRoleTexts() containsObject:text]) {
+            if (![font isEqual:SCNMedium17Font()]) label.font = SCNMedium17Font();
+            return;
+        }
+    }
+
+    // Only 17pt boldSystem rows near the Settings controller need the
+    // responder-chain lookup; other 17pt labels keep their original font.
+    if (SCNIsBoldSystem17Font(font) && SCNIsSettingsController(SCNOwningViewController(label))) {
+        if (![font isEqual:SCNMedium17Font()]) label.font = SCNMedium17Font();
     }
 }
 
@@ -738,6 +765,14 @@ static void SCNHookLabelAwake(UILabel *self, SEL _cmd) {
         if (![t isEqualToAttributedString:self.attributedText]) self.attributedText = t;
     }
     SCNNormalizeLabelFontIfNeeded(self);
+}
+
+/// Once the label is in a window the responder chain reaches its view
+/// controller, so SettingsViewController rows decoded from a storyboard cell
+/// prototype are normalized even when awakeFromNib ran before attachment.
+static void SCNHookLabelDidMoveToWindow(UILabel *self, SEL _cmd) {
+    ((void (*)(id, SEL))SCNOriginalLabelDidMoveToWindow)(self, _cmd);
+    if (self.window != nil) SCNNormalizeLabelFontIfNeeded(self);
 }
 
 static void SCNHookCellAwake(UITableViewCell *self, SEL _cmd) {
@@ -952,7 +987,6 @@ static void SCNBootstrap(void) {
         SCNPreloadedBeforeLC = YES;
     }
     SCNInitializeDictionary();
-    SCNRegisterSwiftUICallback(&SCNSwiftUIBridgeCallback);
 
     SCNReplaceMethod([NSBundle class],
                     @selector(localizedStringForKey:value:table:),
@@ -962,6 +996,7 @@ static void SCNBootstrap(void) {
     SCNReplaceMethod([UILabel class], @selector(setText:), (IMP)&SCNHookLabelSetText, &SCNOriginalLabelSetText);
     SCNReplaceMethod([UILabel class], @selector(setAttributedText:), (IMP)&SCNHookLabelSetAttributedText, &SCNOriginalLabelSetAttributedText);
     SCNReplaceMethod([UILabel class], @selector(awakeFromNib), (IMP)&SCNHookLabelAwake, &SCNOriginalLabelAwake);
+    SCNReplaceMethod([UILabel class], @selector(didMoveToWindow), (IMP)&SCNHookLabelDidMoveToWindow, &SCNOriginalLabelDidMoveToWindow);
     SCNReplaceMethod([UITableViewCell class], @selector(awakeFromNib), (IMP)&SCNHookCellAwake, &SCNOriginalCellAwake);
 
     SCNReplaceMethod([UIButton class], @selector(setTitle:forState:), (IMP)&SCNHookButtonSetTitle, &SCNOriginalButtonSetTitle);

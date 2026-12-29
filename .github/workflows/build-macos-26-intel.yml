@@ -23,6 +23,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Static checks
+        run: python3 scripts/check.py
+
       - name: Show Xcode
         run: xcodebuild -version && xcrun --sdk iphoneos --show-sdk-path
 
@@ -41,9 +44,9 @@ jobs:
           codesign --verify --strict --verbose=2 dist/SideStoreCN.dylib
           ( cd dist && shasum -a 256 -c SHA256SUMS.txt )
           SYMS="$(nm -gU dist/SideStoreCN.dylib)"
-          printf '%s\n' "$SYMS" | grep -q "_SCNTranslateSwiftUIKey"
-          printf '%s\n' "$SYMS" | grep -q "_SCNRegisterSwiftUICallback"
           printf '%s\n' "$SYMS" | grep -q "_SCNTranslateSwiftUIText"
+          printf '%s\n' "$SYMS" | grep -q "_SCNNotifySwiftUIFontBridge"
+          printf '%s\n' "$SYMS" | grep -q "_SCNSwiftFontSystem"
           python3 - <<'PY'
           import json, struct
 

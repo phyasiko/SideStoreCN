@@ -127,9 +127,9 @@ print("EMBED OK: __scn_json section carries %d translations (%d bytes)" % (expec
 PY
 
 SYMS="$(nm -gU "$OUT_DYLIB")"
-printf '%s\n' "$SYMS" | grep -q "_SCNTranslateSwiftUIKey"
-printf '%s\n' "$SYMS" | grep -q "_SCNRegisterSwiftUICallback"
 printf '%s\n' "$SYMS" | grep -q "_SCNTranslateSwiftUIText"
+printf '%s\n' "$SYMS" | grep -q "_SCNNotifySwiftUIFontBridge"
+printf '%s\n' "$SYMS" | grep -q "_SCNSwiftFontSystem"
 
 cp "$OUT_DYLIB" "$DIST_DYLIB"
 (
