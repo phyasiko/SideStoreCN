@@ -6,7 +6,7 @@
 
 [![iOS](https://img.shields.io/badge/iOS-15%2B-000000?style=flat-square&logo=apple&logoColor=white)](https://github.com/phyasiko/SideStoreCN)
 [![Arch](https://img.shields.io/badge/Arch-arm64-2f81f7?style=flat-square)](https://github.com/phyasiko/SideStoreCN)
-[![Version](https://img.shields.io/badge/version-1.2.0-2ea44f?style=flat-square)](https://github.com/phyasiko/SideStoreCN/releases)
+[![Version](https://img.shields.io/badge/version-1.2.1-2ea44f?style=flat-square)](https://github.com/phyasiko/SideStoreCN/releases)
 [![Entries](https://img.shields.io/badge/%E8%AF%8D%E5%BA%93-2%2C045%20%E6%9D%A1-8957e5?style=flat-square)](https://github.com/phyasiko/SideStoreCN)
 [![LiveContainer](https://img.shields.io/badge/LiveContainer-3.8.18%2B-1f883d?style=flat-square)](https://github.com/phyasiko/SideStoreCN)
 
@@ -22,6 +22,7 @@
 | **多层覆盖** | `NSBundle` 与 `CFBundleCopyLocalizedString` 双层本地化钩子，叠加 UILabel / UIButton / UIAlertController / 输入框与搜索栏占位符 / 富文本 / 分段控件 / Storyboard 等 UIKit 钩子；并对内置 `SideStoreApp.framework` 做 SwiftUI 导入重绑定（`Text`、`LocalizedStringKey`），覆盖设置二级等 SwiftUI 页面。 |
 | **适配二合一加载链** | 通过 `UIAddOns` 宿主加载 + `Library/preloadLibraries.txt` 预加载注入内置 SideStore 进程，绕过内置包 `LCAppInfo.plist` 中 `dontInjectTweakLoader=true` 造成的 `TweakLoader` 跳过；兼容 `LC_HOME_PATH` 容器路径。 |
 | **作用域精准** | 仅翻译 SideStore 相关 Bundle，不改写 LiveContainer 自身界面；继承方法先 `class_addMethod` 建立子类覆写，不修改基类 Method。 |
+| **中文字体统一** | 所有含中文字符的 UIKit 文本统一使用苹果官方简体中文字体 **苹方-简 常规体（`PingFangSC-Regular`）**，保留原字号；解决设置页加粗行与致谢行分别落到 PingFang Semibold / Regular 造成的“两种字体”观感。纯英文/数字标签保持系统 SF 字体不动。 |
 | **轻量高效** | 查表按最大键长截断，主 Bundle 与 dyld 镜像按需缓存，`CFBundle` 侧使用 C 缓冲，无额外运行时依赖。 |
 | **可诊断、可热更新** | 运行状态写入 `status.json`；放置外部 `zh-Hans.json` 即可增改词条，无需重新编译。 |
 
@@ -44,7 +45,7 @@
 <details>
 <summary>状态文件、热更新与日志</summary>
 
-- **运行状态**：`<LC_HOME_PATH>/Documents/SideStoreCN/status.json`，包含 `status`、`source`（`embedded` / `external`）、`translationCount`、`maxKeyLength`、`preloadedBeforeLC`（是否以预加载方式进入本次进程）、`classicLaunchHookInstalled`（经典模式启动钩子是否安装）、`sideStoreProcess`（当前进程是否已识别为 SideStore）、`swiftUITextBridgeVersion`（SwiftUI 桥接版本）、`swiftUITextBridgeHit` 与 `swiftUITextBridgeFirstKey`（SwiftUI 桥接是否命中及首个命中键）等字段；进入内置 SideStore 后会自动刷新一次。
+- **运行状态**：`<LC_HOME_PATH>/Documents/SideStoreCN/status.json`，包含 `status`、`source`（`embedded` / `external`）、`translationCount`、`maxKeyLength`、`preloadedBeforeLC`（是否以预加载方式进入本次进程）、`classicLaunchHookInstalled`（经典模式启动钩子是否安装）、`sideStoreProcess`（当前进程是否已识别为 SideStore）、`swiftUITextBridgeVersion`（SwiftUI 桥接版本）、`swiftUITextBridgeHit` 与 `swiftUITextBridgeFirstKey`（SwiftUI 桥接是否命中及首个命中键）、`chineseFontName`（中文文本统一使用的字体名，固定为 `PingFangSC-Regular`）等字段；进入内置 SideStore 后会自动刷新一次。
   - `status.json` 不存在：模块未进入任何进程，检查是否放在 `Documents/Tweaks/UIAddOns/`、插件开关是否开启。
   - 存在但 `sideStoreProcess=false`：模块只加载进了 LiveContainer 宿主进程，进入 SideStore 时预加载未触发，检查 `preloadedBeforeLC`。
 - **热更新词库**：将 `Resources/zh-Hans.json` 复制到 `<LC_HOME_PATH>/Documents/SideStoreCN/zh-Hans.json`，修改后重启 SideStore 生效。外部文件逐条校验（仅接受非空字符串，最大 8 MB），无效时自动回退内嵌词库。
@@ -80,12 +81,13 @@ bash scripts/build.sh
 | `scripts/build.sh` | 编译、内嵌、签名与段校验 |
 | `.github/workflows/build.yml` | 云端编译、校验、Artifact 与版本化 Release |
 | `third_party/litehook` | MIT 许可的符号重绑定库（隐藏符号，避免与 LiveContainer 冲突） |
-| `VERSION` | 发布版本号（`1.2.0`） |
+| `VERSION` | 发布版本号（`1.2.1`） |
 
 ## 已知限制
 
 - 词条按整串精确匹配；运行期拼接且结果不在词库中的文案不会被翻译。
 - SwiftUI 字符串插值（`Text("... \(value)")`）使用独立的 `LocalizedStringKey` 插值初始化器，当前未重绑定，可能仍显示英文。
+- 中文字体统一作用于 UIKit 文本（`UILabel` 文本、富文本、按钮标题等）；SwiftUI 页面默认正文本身即苹方-简常规体，但显式 `.font(.system(weight:))` 加粗的 SwiftUI 标题仍保留系统默认字重。
 - 产物为 ad-hoc 签名，真机需依赖 LiveContainer 的签名流程；效果以 `status.json` 与控制台日志为准。
 - 仅对以 `SideStore` 命名的 SideStore 进程生效；独立安装的 SideStore（非 LiveContainer 内置）需通过签名注入使用。
 

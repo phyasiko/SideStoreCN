@@ -54,6 +54,7 @@ static BOOL SCNExternalJSONFound = NO;
 
 static const NSUInteger SCNSwiftUITextBridgeVersion = 3;
 static const NSUInteger SCNMaxExternalJSONBytes = 8 * 1024 * 1024;
+static NSString *const SCNPingFangRegularName = @"PingFangSC-Regular";
 
 /// Per-thread recursion guards for the two localization layers.
 static thread_local int SCNBundleHookDepth = 0;
@@ -197,6 +198,7 @@ static void SCNWriteStatusJSON(NSString *source, NSUInteger keyCount, BOOL exter
         @"swiftUITextBridgeVersion": @(SCNSwiftUITextBridgeVersion),
         @"swiftUITextBridgeHit": @(SCNSwiftUIBridgeHit),
         @"swiftUITextBridgeFirstKey": SCNSwiftUIBridgeFirstKey ?: @"",
+        @"chineseFontName": SCNPingFangRegularName,
         @"checkedAt": @([[NSDate date] timeIntervalSince1970])
     };
     NSData *data = [NSJSONSerialization dataWithJSONObject:status options:NSJSONWritingPrettyPrinted error:nil];
@@ -428,6 +430,7 @@ static BOOL SCNBundleIsAllowed(NSBundle *bundle) {
 
 static IMP SCNOriginalLocalized = NULL;
 static IMP SCNOriginalLabelSetText = NULL;
+static IMP SCNOriginalLabelSetFont = NULL;
 static IMP SCNOriginalLabelSetAttributedText = NULL;
 static IMP SCNOriginalLabelAwake = NULL;
 static IMP SCNOriginalCellAwake = NULL;
@@ -579,13 +582,82 @@ static struct {
 
 static void SCNLocalizeViewTree(UIView *view);
 
+#pragma mark - Chinese Font Normalization
+
+static thread_local int SCNFontHookDepth = 0;
+
+/// True when the string carries Han ideographs (base, extension A, compatibility).
+static BOOL SCNStringContainsHan(NSString *text) {
+    if (text.length == 0) return NO;
+    NSUInteger len = text.length;
+    unichar stackBuffer[128];
+    unichar *buffer = (len <= 128) ? stackBuffer : (unichar *)malloc(len * sizeof(unichar));
+    if (buffer == NULL) return NO;
+    [text getCharacters:buffer range:NSMakeRange(0, len)];
+    BOOL found = NO;
+    for (NSUInteger i = 0; i < len; i++) {
+        unichar c = buffer[i];
+        if ((c >= 0x4E00 && c <= 0x9FFF) ||
+            (c >= 0x3400 && c <= 0x4DBF) ||
+            (c >= 0xF900 && c <= 0xFAFF)) {
+            found = YES;
+            break;
+        }
+    }
+    if (buffer != stackBuffer) free(buffer);
+    return found;
+}
+
+/// SideStore's Settings storyboard mixes boldSystem rows with system-regular
+/// credits rows, so Chinese text renders in two PingFang weights (Semibold vs
+/// Regular) that look like two different typefaces. Map every Han-bearing
+/// string to PingFang SC Regular at its original point size; Latin-only labels
+/// keep the system SF face unchanged.
+static UIFont *SCNPingFangRegularFont(UIFont *base) {
+    if (base == nil || base.pointSize <= 0) return base;
+    if ([base.fontName isEqualToString:SCNPingFangRegularName]) return base;
+    UIFont *mapped = [UIFont fontWithName:SCNPingFangRegularName size:base.pointSize];
+    return mapped != nil ? mapped : base;
+}
+
+/// Keeps every other attribute (colour, paragraph style, ...) and only swaps
+/// the font of Han-bearing attributed strings.
+static NSAttributedString *SCNChineseFontAttributed(NSAttributedString *input) {
+    if (input.length == 0 || !SCNStringContainsHan(input.string)) return input;
+    id base = [input attribute:NSFontAttributeName atIndex:0 effectiveRange:NULL];
+    if (![base isKindOfClass:[UIFont class]]) return input;
+    UIFont *mapped = SCNPingFangRegularFont((UIFont *)base);
+    if (mapped == nil || mapped == base) return input;
+    NSMutableAttributedString *result = [input mutableCopy];
+    [result addAttribute:NSFontAttributeName value:mapped range:NSMakeRange(0, result.length)];
+    return result;
+}
+
+/// Applies the PingFang SC Regular face to a label whose current text contains
+/// Han characters. Called after text mutations and on -setFont: so both
+/// "text then font" and "font then text" construction orders are covered.
+static void SCNNormalizeLabelFont(UILabel *label) {
+    if (label == nil || SCNFontHookDepth > 0 || SCNOriginalLabelSetFont == NULL) return;
+    if (!SCNEnabled || !SCNBundleIsAllowed(nil)) return;
+    if (!SCNStringContainsHan(label.text)) return;
+    UIFont *font = label.font;
+    UIFont *mapped = SCNPingFangRegularFont(font);
+    if (mapped == nil || mapped == font) return;
+    SCNFontHookDepth++;
+    ((void (*)(id, SEL, UIFont *))SCNOriginalLabelSetFont)(label, @selector(setFont:), mapped);
+    SCNFontHookDepth--;
+}
+
 static NSAttributedString *SCNTranslatedAttributed(NSAttributedString *input) {
     if (!SCNEnabled || input.length == 0) return input;
     NSString *plain = input.string;
     NSString *t = SCNTranslate(plain);
-    if (t == plain || [t isEqualToString:plain]) return input;
-    NSDictionary *attrs = [input attributesAtIndex:0 effectiveRange:NULL] ?: @{};
-    return [[NSAttributedString alloc] initWithString:t attributes:attrs];
+    NSAttributedString *result = input;
+    if (t != plain && ![t isEqualToString:plain]) {
+        NSDictionary *attrs = [input attributesAtIndex:0 effectiveRange:NULL] ?: @{};
+        result = [[NSAttributedString alloc] initWithString:t attributes:attrs];
+    }
+    return SCNChineseFontAttributed(result);
 }
 
 static inline NSString *SCNMaybeTranslate(NSString *text) {
@@ -598,6 +670,16 @@ static inline NSAttributedString *SCNMaybeTranslateAttributed(NSAttributedString
 
 static void SCNHookLabelSetText(UILabel *self, SEL _cmd, NSString *text) {
     ((void (*)(id, SEL, NSString *))SCNOriginalLabelSetText)(self, _cmd, SCNMaybeTranslate(text));
+    SCNNormalizeLabelFont(self);
+}
+
+static void SCNHookLabelSetFont(UILabel *self, SEL _cmd, UIFont *font) {
+    UIFont *effective = font;
+    if (font != nil && SCNEnabled && SCNFontHookDepth == 0 && SCNBundleIsAllowed(nil) &&
+        SCNStringContainsHan(self.text)) {
+        effective = SCNPingFangRegularFont(font);
+    }
+    ((void (*)(id, SEL, UIFont *))SCNOriginalLabelSetFont)(self, _cmd, effective);
 }
 
 static void SCNHookLabelSetAttributedText(UILabel *self, SEL _cmd, NSAttributedString *text) {
@@ -615,6 +697,7 @@ static void SCNHookLabelAwake(UILabel *self, SEL _cmd) {
         NSAttributedString *t = SCNTranslatedAttributed(self.attributedText);
         if (![t isEqualToAttributedString:self.attributedText]) self.attributedText = t;
     }
+    SCNNormalizeLabelFont(self);
 }
 
 static void SCNHookCellAwake(UITableViewCell *self, SEL _cmd) {
@@ -626,6 +709,7 @@ static void SCNHookCellAwake(UITableViewCell *self, SEL _cmd) {
 
 static void SCNHookButtonSetTitle(UIButton *self, SEL _cmd, NSString *title, UIControlState state) {
     ((void (*)(id, SEL, NSString *, UIControlState))SCNOriginalButtonSetTitle)(self, _cmd, SCNMaybeTranslate(title), state);
+    SCNNormalizeLabelFont(self.titleLabel);
 }
 
 static void SCNHookButtonSetAttributedTitle(UIButton *self, SEL _cmd, NSAttributedString *title, UIControlState state) {
@@ -685,6 +769,7 @@ static void SCNLocalizeViewTree(UIView *view) {
             NSAttributedString *t = SCNTranslatedAttributed(lbl.attributedText);
             if (![t isEqualToAttributedString:lbl.attributedText]) lbl.attributedText = t;
         }
+        SCNNormalizeLabelFont(lbl);
     } else if ([view isKindOfClass:[UIButton class]]) {
         UIButton *btn = (UIButton *)view;
         NSString *cur = [btn titleForState:UIControlStateNormal];
@@ -835,6 +920,7 @@ static void SCNBootstrap(void) {
                     &SCNOriginalLocalized);
 
     SCNReplaceMethod([UILabel class], @selector(setText:), (IMP)&SCNHookLabelSetText, &SCNOriginalLabelSetText);
+    SCNReplaceMethod([UILabel class], @selector(setFont:), (IMP)&SCNHookLabelSetFont, &SCNOriginalLabelSetFont);
     SCNReplaceMethod([UILabel class], @selector(setAttributedText:), (IMP)&SCNHookLabelSetAttributedText, &SCNOriginalLabelSetAttributedText);
     SCNReplaceMethod([UILabel class], @selector(awakeFromNib), (IMP)&SCNHookLabelAwake, &SCNOriginalLabelAwake);
     SCNReplaceMethod([UITableViewCell class], @selector(awakeFromNib), (IMP)&SCNHookCellAwake, &SCNOriginalCellAwake);
