@@ -1,0 +1,771 @@
+//
+//  SideStoreCN.mm
+//  SideStoreCN — Simplified Chinese localization tweak for SideStore
+//  inside LiveContainer (including the LiveContainer + SideStore combined IPA).
+//
+//  Translation layers:
+//    1. NSBundle -localizedStringForKey:value:table: (NSLocalizedString, String(localized:))
+//    2. CFBundleCopyLocalizedString via __DATA,__interpose (Swift Bundle / CoreFoundation path)
+//    3. UIKit text setters, placeholders, storyboard awakeFromNib, and view-tree traversal
+//
+//  The full 2,045-entry dictionary is embedded in __TEXT,__scn_json at link time
+//  and may be hot-updated via Documents/SideStoreCN/zh-Hans.json.
+//
+//  Design notes (self-audit v1.1.0):
+//    - All method hooks use a safe swizzle that never mutates an inherited
+//      Method owned by a superclass (e.g. -[NSObject awakeFromNib]).
+//    - SideStore detection is based on the *current* main bundle, which
+//      LiveContainer swaps when launching the built-in SideStore guest, plus a
+//      cached dyld image scan as fallback. The host LiveContainer UI is never
+//      translated.
+//    - The external JSON dictionary is schema-validated; non-string entries
+//      from a hand-edited file can never reach the lookup table.
+//
+
+#import <Foundation/Foundation.h>
+#import <UIKit/UIKit.h>
+#import <CoreFoundation/CoreFoundation.h>
+#import <objc/runtime.h>
+#import <dlfcn.h>
+#import <mach-o/dyld.h>
+#import <mach-o/getsect.h>
+#include <limits.h>
+#include <stdlib.h>
+#include <string.h>
+
+#pragma mark - State
+
+static NSDictionary<NSString *, NSString *> *SCNDictionary = nil;
+static BOOL SCNEnabled = YES;
+static NSString *SCNLanguage = @"zh-Hans";
+static NSString *SCNOrigin = @"embedded";
+static BOOL SCNPreloadedBeforeLC = NO;
+static BOOL SCNBuiltinSideStoreContext = NO;
+static BOOL SCNSwiftUIBridgeHit = NO;
+static NSString *SCNSwiftUIBridgeFirstKey = nil;
+static NSUInteger SCNKeyCount = 0;
+static NSUInteger SCNMaxKeyLength = 0;
+static BOOL SCNExternalJSONFound = NO;
+
+static const NSUInteger SCNSwiftUITextBridgeVersion = 2;
+static const NSUInteger SCNMaxExternalJSONBytes = 8 * 1024 * 1024;
+
+/// Per-thread recursion guards for the two localization layers.
+static thread_local int SCNBundleHookDepth = 0;
+static thread_local int SCNCFHookDepth = 0;
+
+typedef NSString *(*SCNSwiftUITranslationCallback)(NSString *);
+static SCNSwiftUITranslationCallback SCNSwiftUICallback = NULL;
+
+#pragma mark - Paths & Process Detection
+
+/// True when a path component is a SideStore bundle (SideStore.app,
+/// SideStoreApp.framework, SideStore*.appex/.bundle/.xpc). Container folders
+/// such as .../Documents/SideStore are intentionally not matched.
+static BOOL SCNPathLooksLikeSideStoreBundle(const char *path) {
+    if (path == NULL || path[0] == '\0') return NO;
+    static const char kName[] = "SideStore";
+    const size_t nameLen = sizeof(kName) - 1;
+    const char *p = path;
+    while ((p = strstr(p, kName)) != NULL) {
+        if (p == path || p[-1] == '/') {
+            const char *q = p + nameLen;
+            while (*q != '\0' && *q != '/') {
+                if (*q == '.' &&
+                    (strncmp(q, ".app", 4) == 0 ||
+                     strncmp(q, ".framework", 10) == 0 ||
+                     strncmp(q, ".appex", 6) == 0 ||
+                     strncmp(q, ".bundle", 7) == 0 ||
+                     strncmp(q, ".xpc", 4) == 0)) {
+                    return YES;
+                }
+                q++;
+            }
+        }
+        p += nameLen;
+    }
+    return NO;
+}
+
+static BOOL SCNIsSideStorePath(NSString *path) {
+    if (![path isKindOfClass:[NSString class]] || path.length == 0) return NO;
+    return SCNPathLooksLikeSideStoreBundle(path.UTF8String);
+}
+
+/// Cached C path of the *current* main bundle. LiveContainer swaps
+/// +[NSBundle mainBundle] when it launches a guest app in-process, so the
+/// cache is keyed by the main bundle instance pointer and recomputed on change.
+static const char *SCNMainBundlePathCString(void) {
+    static const void *cachedKey = NULL;
+    static char cachedPath[PATH_MAX] = {0};
+    NSBundle *main = [NSBundle mainBundle];
+    const void *key = (__bridge const void *)main;
+    if (key != NULL && key == cachedKey) return cachedPath;
+    NSString *path = main.bundlePath;
+    const char *utf8 = path.length > 0 ? path.UTF8String : NULL;
+    if (utf8 != NULL && strlen(utf8) < sizeof(cachedPath)) {
+        strlcpy(cachedPath, utf8, sizeof(cachedPath));
+    } else {
+        cachedPath[0] = '\0';
+    }
+    cachedKey = key;
+    return cachedPath;
+}
+
+/// The running guest is SideStore when the current main bundle is a SideStore
+/// bundle. The combined app keeps LiveContainer's identity until it swaps the
+/// main bundle to SideStoreApp.framework, so the host UI never matches.
+static BOOL SCNMainBundleIsSideStore(void) {
+    return SCNPathLooksLikeSideStoreBundle(SCNMainBundlePathCString());
+}
+
+/// Fallback for environments where the main bundle was not swapped: scan the
+/// loaded images for the built-in SideStore framework / guest executable.
+/// Cached by image count so the scan only repeats after a dlopen.
+static BOOL SCNScanDyldForSideStore(void) {
+    static uint32_t cachedCount = 0;
+    static BOOL cachedFound = NO;
+    uint32_t count = _dyld_image_count();
+    if (count == cachedCount) return cachedFound;
+    BOOL found = NO;
+    for (uint32_t i = 0; i < count; i++) {
+        const char *name = _dyld_get_image_name(i);
+        if (name != NULL &&
+            (strstr(name, "SideStoreApp.framework") != NULL ||
+             strstr(name, "/SideStore.app/") != NULL)) {
+            found = YES;
+            break;
+        }
+    }
+    cachedCount = count;
+    cachedFound = found;
+    return found;
+}
+
+static BOOL SCNComputeSideStoreProcess(void) {
+    return SCNMainBundleIsSideStore() || SCNScanDyldForSideStore();
+}
+
+/// Detect the LiveContainer + SideStore combined app (for diagnostics).
+static BOOL SCNDetectBuiltinSideStore(void) {
+    if (SCNMainBundleIsSideStore()) return YES;
+    const char *home = getenv("LC_HOME_PATH");
+    if (home != NULL && strstr(home, "SideStore") != NULL) return YES;
+    NSBundle *main = [NSBundle mainBundle];
+    NSString *fw = [main.bundlePath stringByAppendingPathComponent:@"Frameworks/SideStoreApp.framework"];
+    if (fw.length > 0 && [[NSFileManager defaultManager] fileExistsAtPath:fw]) return YES;
+    return NO;
+}
+
+/// LiveContainer sets LC_HOME_PATH to the active container root; fall back to NSHomeDirectory().
+static NSString *SCNContainerHome(void) {
+    const char *lcHome = getenv("LC_HOME_PATH");
+    if (lcHome != NULL && lcHome[0] != '\0') return @(lcHome);
+    return NSHomeDirectory();
+}
+
+static NSString *SCNDocumentsSubdir(void) {
+    return [[SCNContainerHome() stringByAppendingPathComponent:@"Documents"]
+            stringByAppendingPathComponent:@"SideStoreCN"];
+}
+
+#pragma mark - Status
+
+static void SCNWriteStatusJSON(NSString *source, NSUInteger keyCount, BOOL externalFound) {
+    NSString *dir = SCNDocumentsSubdir();
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if (![fm fileExistsAtPath:dir]) {
+        [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    }
+    NSDictionary *status = @{
+        @"schemaVersion": @1,
+        @"status": SCNEnabled ? @"active" : @"disabled",
+        @"language": SCNLanguage ?: @"zh-Hans",
+        @"source": source ?: @"embedded",
+        @"translationCount": @(keyCount),
+        @"maxKeyLength": @(SCNMaxKeyLength),
+        @"externalJSONFound": @(externalFound),
+        @"preloadedBeforeLC": @(SCNPreloadedBeforeLC),
+        @"sideStoreContext": @(SCNBuiltinSideStoreContext),
+        @"sideStoreProcess": @(SCNComputeSideStoreProcess()),
+        @"swiftUITextBridgeVersion": @(SCNSwiftUITextBridgeVersion),
+        @"swiftUITextBridgeHit": @(SCNSwiftUIBridgeHit),
+        @"swiftUITextBridgeFirstKey": SCNSwiftUIBridgeFirstKey ?: @"",
+        @"checkedAt": @([[NSDate date] timeIntervalSince1970])
+    };
+    NSData *data = [NSJSONSerialization dataWithJSONObject:status options:NSJSONWritingPrettyPrinted error:nil];
+    [data writeToFile:[dir stringByAppendingPathComponent:@"status.json"] atomically:YES];
+}
+
+/// The constructor runs while LiveContainer's host UI is still active; in the
+/// combined app SideStore only becomes active after the main bundle swap. Rewrite
+/// status.json once when the process turns out to be SideStore.
+static void SCNScheduleStatusRefresh(void) {
+    static bool scheduled = false;
+    if (__atomic_exchange_n(&scheduled, true, __ATOMIC_RELAXED)) return;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        SCNWriteStatusJSON(SCNOrigin, SCNKeyCount, SCNExternalJSONFound);
+    });
+}
+
+static BOOL SCNIsSideStoreProcess(void) {
+    BOOL isSideStore = SCNComputeSideStoreProcess();
+    if (isSideStore) SCNScheduleStatusRefresh();
+    return isSideStore;
+}
+
+#pragma mark - Dictionary Loading
+
+static NSDictionary<NSString *, NSString *> *SCNParseJSONData(NSData *data, BOOL *outEnabled, NSString *__strong *outLang) {
+    if (data.length == 0 || data.length > SCNMaxExternalJSONBytes) return nil;
+    id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    if (![obj isKindOfClass:[NSDictionary class]]) return nil;
+    NSDictionary *root = (NSDictionary *)obj;
+    NSDictionary *raw = root[@"translations"];
+    if (![raw isKindOfClass:[NSDictionary class]] || raw.count == 0) return nil;
+
+    // Validate every entry: a hand-edited external JSON containing NSNull or
+    // numbers must not reach the lookup table (it would crash on -length).
+    NSMutableDictionary<NSString *, NSString *> *clean = [NSMutableDictionary dictionaryWithCapacity:raw.count];
+    for (id key in raw) {
+        id value = raw[key];
+        if ([key isKindOfClass:[NSString class]] && [value isKindOfClass:[NSString class]] &&
+            [(NSString *)key length] > 0 && [(NSString *)value length] > 0) {
+            clean[key] = value;
+        }
+    }
+    if (clean.count == 0) return nil;
+
+    if (outEnabled != NULL && root[@"enabled"] != nil && [root[@"enabled"] respondsToSelector:@selector(boolValue)]) {
+        *outEnabled = [root[@"enabled"] boolValue];
+    }
+    if (outLang != NULL && [root[@"language"] isKindOfClass:[NSString class]]) {
+        *outLang = root[@"language"];
+    }
+    return clean;
+}
+
+static NSData *SCNLoadEmbeddedJSONData(void) {
+    Dl_info info;
+    if (dladdr((const void *)&SCNLoadEmbeddedJSONData, &info) && info.dli_fbase != NULL) {
+        unsigned long size = 0;
+        const uint8_t *ptr = getsectiondata((const struct mach_header_64 *)info.dli_fbase,
+                                            "__TEXT", "__scn_json", &size);
+        if (ptr != NULL && size > 0) {
+            // ld may pad the section with trailing zero bytes; JSON does not allow them.
+            while (size > 0 && ptr[size - 1] == 0) size--;
+            if (size > 0) {
+                return [NSData dataWithBytesNoCopy:(void *)ptr length:size freeWhenDone:NO];
+            }
+        }
+    }
+    return nil;
+}
+
+static void SCNInitializeDictionary(void) {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        SCNBuiltinSideStoreContext = SCNDetectBuiltinSideStore();
+
+        NSString *dir = SCNDocumentsSubdir();
+        NSString *externalPath = [dir stringByAppendingPathComponent:@"zh-Hans.json"];
+        NSFileManager *fm = [NSFileManager defaultManager];
+        BOOL externalFound = [fm fileExistsAtPath:externalPath];
+
+        NSDictionary<NSString *, NSString *> *dict = nil;
+        if (externalFound) {
+            NSData *extData = [NSData dataWithContentsOfFile:externalPath];
+            dict = SCNParseJSONData(extData, &SCNEnabled, &SCNLanguage);
+            if (dict != nil) {
+                SCNOrigin = @"external";
+            } else {
+                NSLog(@"[SideStoreCN] Invalid external JSON; using bundled translations.");
+            }
+        }
+
+        if (dict == nil) {
+            NSData *embeddedData = SCNLoadEmbeddedJSONData();
+            dict = SCNParseJSONData(embeddedData, &SCNEnabled, &SCNLanguage);
+            if (dict != nil) SCNOrigin = @"embedded";
+        }
+
+        if (dict == nil) {
+            NSLog(@"[SideStoreCN] No valid translation dictionary.");
+            dict = @{};
+        }
+
+        NSUInteger maxLen = 0;
+        for (NSString *key in dict) {
+            NSUInteger len = key.length;
+            if (len > maxLen) maxLen = len;
+        }
+        SCNDictionary = dict;
+        SCNKeyCount = dict.count;
+        SCNMaxKeyLength = maxLen;
+        SCNExternalJSONFound = externalFound;
+
+        NSLog(@"[SideStoreCN] %@ lang=%@ keys=%lu enabled=%d builtinSideStore=%d",
+              SCNOrigin, SCNLanguage, (unsigned long)SCNKeyCount, SCNEnabled,
+              SCNBuiltinSideStoreContext);
+        SCNWriteStatusJSON(SCNOrigin, SCNKeyCount, SCNExternalJSONFound);
+    });
+}
+
+#pragma mark - Translation Lookup
+
+static BOOL SCNIsWhitespace(unichar c) {
+    return [[NSCharacterSet whitespaceAndNewlineCharacterSet] characterIsMember:c];
+}
+
+static NSString *SCNTranslate(NSString *input) {
+    if (!SCNEnabled || input.length == 0) return input;
+    if (SCNDictionary == nil) SCNInitializeDictionary();
+
+    NSUInteger len = input.length;
+    if (len <= SCNMaxKeyLength) {
+        NSString *hit = SCNDictionary[input];
+        if (hit.length > 0) return hit;
+    }
+
+    // Bounded whitespace tolerance for storyboard / attributed strings.
+    // Only allocate a trimmed copy when the string is actually padded.
+    if (len > 2 && len <= SCNMaxKeyLength + 16) {
+        unichar first = [input characterAtIndex:0];
+        unichar last = [input characterAtIndex:len - 1];
+        if (SCNIsWhitespace(first) || SCNIsWhitespace(last)) {
+            NSString *trimmed = [input stringByTrimmingCharactersInSet:
+                                 [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            if (trimmed.length > 0 && trimmed.length < len) {
+                NSString *trimmedHit = SCNDictionary[trimmed];
+                if (trimmedHit.length > 0) {
+                    return [input stringByReplacingOccurrencesOfString:trimmed withString:trimmedHit];
+                }
+            }
+        }
+    }
+    return input;
+}
+
+#pragma mark - SwiftUI Text Bridge
+
+static NSString *SCNSwiftUIBridgeCallback(NSString *key) {
+    if (key.length == 0) return key;
+    if (!SCNSwiftUIBridgeHit) {
+        SCNSwiftUIBridgeHit = YES;
+        SCNSwiftUIBridgeFirstKey = [key copy];
+    }
+    return SCNTranslate(key);
+}
+
+extern "C" void SCNRegisterSwiftUICallback(SCNSwiftUITranslationCallback callback) {
+    SCNSwiftUICallback = callback;
+}
+
+extern "C" NSString *SCNTranslateSwiftUIKey(NSString *key) {
+    if (key == nil) return nil;
+    if (SCNSwiftUICallback != NULL) return SCNSwiftUICallback(key);
+    return SCNTranslate(key);
+}
+
+#pragma mark - Bundle Filter
+
+/// Only translate while SideStore is the running guest, and only for the main
+/// bundle, bundles living inside it, or bundles explicitly identified as
+/// SideStore. LiveContainer's own UI and Apple frameworks are never touched.
+static BOOL SCNBundleIsAllowed(NSBundle *bundle) {
+    if (!SCNIsSideStoreProcess()) return NO;
+    if (bundle == nil) return YES;
+
+    NSString *path = bundle.bundlePath;
+    const char *mainPath = SCNMainBundlePathCString();
+    if (path.length > 0 && mainPath[0] != '\0') {
+        const char *bundlePath = path.UTF8String;
+        size_t mainLen = strlen(mainPath);
+        if (strcmp(bundlePath, mainPath) == 0) return YES;
+        if (strncmp(bundlePath, mainPath, mainLen) == 0 && bundlePath[mainLen] == '/') return YES;
+    }
+    NSString *bid = bundle.bundleIdentifier;
+    if (bid.length > 0) {
+        if ([bid hasPrefix:@"com.apple."]) return NO;
+        if ([bid containsString:@"SideStore"]) return YES;
+    }
+    return path.length > 0 && SCNIsSideStorePath(path);
+}
+
+#pragma mark - Method Swizzling Helper
+
+static IMP SCNOriginalLocalized = NULL;
+static IMP SCNOriginalLabelSetText = NULL;
+static IMP SCNOriginalLabelSetAttributedText = NULL;
+static IMP SCNOriginalLabelAwake = NULL;
+static IMP SCNOriginalCellAwake = NULL;
+static IMP SCNOriginalButtonSetTitle = NULL;
+static IMP SCNOriginalButtonSetAttributedTitle = NULL;
+static IMP SCNOriginalBarItemSetTitle = NULL;
+static IMP SCNOriginalTabItemSetTitle = NULL;
+static IMP SCNOriginalNavItemSetTitle = NULL;
+static IMP SCNOriginalNavItemSetBackTitle = NULL;
+static IMP SCNOriginalNavItemSetPrompt = NULL;
+static IMP SCNOriginalSegmentSetTitle = NULL;
+static IMP SCNOriginalViewControllerSetTitle = NULL;
+static IMP SCNOriginalAlertSetMessage = NULL;
+static IMP SCNOriginalTextFieldSetPlaceholder = NULL;
+static IMP SCNOriginalSearchBarSetPlaceholder = NULL;
+static IMP SCNOriginalViewWillAppear = NULL;
+static IMP SCNOriginalClassicLaunch = NULL;
+
+/// Replace (or override) a method on `cls` itself. If the implementation is
+/// inherited, class_addMethod creates a subclass-only override so the
+/// superclass's Method (e.g. -[NSObject awakeFromNib]) is never mutated.
+static void SCNReplaceMethod(Class cls, SEL sel, IMP replacement, IMP *outOriginal) {
+    if (cls == Nil || sel == NULL || replacement == NULL) return;
+    Method method = class_getInstanceMethod(cls, sel);
+    if (method == NULL) return;
+    IMP original = method_getImplementation(method);
+    if (class_addMethod(cls, sel, replacement, method_getTypeEncoding(method))) {
+        if (outOriginal != NULL) *outOriginal = original;
+    } else {
+        IMP previous = method_setImplementation(method, replacement);
+        if (outOriginal != NULL) *outOriginal = previous;
+    }
+}
+
+#pragma mark - NSBundle / CFBundle Hooks
+
+static NSString *SCNHookLocalized(id self, SEL _cmd, NSString *key, NSString *value, NSString *tableName) {
+    SCNBundleHookDepth++;
+    NSString *orig = ((NSString *(*)(id, SEL, NSString *, NSString *, NSString *))SCNOriginalLocalized)
+                     (self, _cmd, key, value, tableName);
+    SCNBundleHookDepth--;
+    if (!SCNEnabled || !SCNBundleIsAllowed(self)) return orig;
+    if (orig.length > 0) {
+        NSString *t = SCNTranslate(orig);
+        if (t != orig && ![t isEqualToString:orig]) return t;
+    }
+    if (key.length > 0) {
+        NSString *t = SCNTranslate(key);
+        if (t != key && ![t isEqualToString:key]) return t;
+    }
+    return orig;
+}
+
+typedef CFStringRef (*SCNCFLocalizedFn)(CFBundleRef, CFStringRef, CFStringRef, CFStringRef);
+static SCNCFLocalizedFn SCNCFBundleOriginal = NULL;
+
+/// Resolve the real CoreFoundation implementation so the hook never depends on
+/// dyld's self-interposition behaviour.
+static CFStringRef SCNCallOriginalCFBundleLocalized(CFBundleRef bundle, CFStringRef key,
+                                                   CFStringRef value, CFStringRef tableName) {
+    if (SCNCFBundleOriginal == NULL) {
+        void *sym = dlsym(RTLD_DEFAULT, "CFBundleCopyLocalizedString");
+        SCNCFBundleOriginal = (sym != NULL)
+            ? reinterpret_cast<SCNCFLocalizedFn>(sym)
+            : &CFBundleCopyLocalizedString;
+    }
+    return SCNCFBundleOriginal(bundle, key, value, tableName);
+}
+
+static BOOL SCNCFBundleIsAllowed(CFBundleRef bundle) {
+    if (!SCNIsSideStoreProcess()) return NO;
+    if (bundle == NULL) return YES;
+    char buf[PATH_MAX] = {0};
+    CFURLRef url = CFBundleCopyBundleURL(bundle);
+    if (url != NULL) {
+        CFURLGetFileSystemRepresentation(url, true, (UInt8 *)buf, sizeof(buf));
+        CFRelease(url);
+    }
+    const char *mainPath = SCNMainBundlePathCString();
+    if (buf[0] != '\0' && mainPath[0] != '\0') {
+        size_t mainLen = strlen(mainPath);
+        if (strcmp(buf, mainPath) == 0) return YES;
+        if (strncmp(buf, mainPath, mainLen) == 0 && buf[mainLen] == '/') return YES;
+    }
+    CFStringRef bid = CFBundleGetIdentifier(bundle);
+    if (bid != NULL && CFStringFind(bid, CFSTR("SideStore"), 0).location != kCFNotFound) return YES;
+    return SCNPathLooksLikeSideStoreBundle(buf);
+}
+
+static CFStringRef SCNHookCFBundleCopyLocalizedString(CFBundleRef bundle,
+                                                     CFStringRef key,
+                                                     CFStringRef value,
+                                                     CFStringRef tableName) {
+    if (SCNCFHookDepth > 0) {
+        // True recursion (must never happen): fail safe without translating.
+        CFStringRef fallback = value != NULL ? value : key;
+        return (CFStringRef)(fallback != NULL ? CFRetain(fallback) : CFRetain(CFSTR("")));
+    }
+
+    SCNCFHookDepth++;
+    CFStringRef orig = SCNCallOriginalCFBundleLocalized(bundle, key, value, tableName);
+    SCNCFHookDepth--;
+    if (orig == NULL) return NULL;
+    // Called from inside -[NSBundle localizedStringForKey:value:table:]: that
+    // outer hook performs the translation, so avoid doing it twice.
+    if (SCNBundleHookDepth > 0 || !SCNEnabled) return orig;
+    if (!SCNCFBundleIsAllowed(bundle)) return orig;
+
+    NSString *result = (__bridge NSString *)orig;
+    if (result.length > 0) {
+        NSString *t = SCNTranslate(result);
+        if (t != result && ![t isEqualToString:result]) return (CFStringRef)CFBridgingRetain(t);
+    }
+    if (key != NULL) {
+        NSString *k = (__bridge NSString *)key;
+        NSString *t = SCNTranslate(k);
+        if (t != k && ![t isEqualToString:k]) return (CFStringRef)CFBridgingRetain(t);
+    }
+    return orig;
+}
+
+// Dyld interpose table: replaces CFBundleCopyLocalizedString process-wide.
+static struct {
+    const void *replacement;
+    const void *replacee;
+} SCNCFBundleInterpose __attribute__((used, section("__DATA,__interpose"))) = {
+    (const void *)&SCNHookCFBundleCopyLocalizedString,
+    (const void *)&CFBundleCopyLocalizedString
+};
+
+#pragma mark - UIKit Text Hooks
+
+static void SCNLocalizeViewTree(UIView *view);
+
+static NSAttributedString *SCNTranslatedAttributed(NSAttributedString *input) {
+    if (!SCNEnabled || input.length == 0) return input;
+    NSString *plain = input.string;
+    NSString *t = SCNTranslate(plain);
+    if (t == plain || [t isEqualToString:plain]) return input;
+    NSDictionary *attrs = [input attributesAtIndex:0 effectiveRange:NULL] ?: @{};
+    return [[NSAttributedString alloc] initWithString:t attributes:attrs];
+}
+
+static inline NSString *SCNMaybeTranslate(NSString *text) {
+    return SCNBundleIsAllowed(nil) ? SCNTranslate(text) : text;
+}
+
+static inline NSAttributedString *SCNMaybeTranslateAttributed(NSAttributedString *text) {
+    return SCNBundleIsAllowed(nil) ? SCNTranslatedAttributed(text) : text;
+}
+
+static void SCNHookLabelSetText(UILabel *self, SEL _cmd, NSString *text) {
+    ((void (*)(id, SEL, NSString *))SCNOriginalLabelSetText)(self, _cmd, SCNMaybeTranslate(text));
+}
+
+static void SCNHookLabelSetAttributedText(UILabel *self, SEL _cmd, NSAttributedString *text) {
+    ((void (*)(id, SEL, NSAttributedString *))SCNOriginalLabelSetAttributedText)(self, _cmd, SCNMaybeTranslateAttributed(text));
+}
+
+static void SCNHookLabelAwake(UILabel *self, SEL _cmd) {
+    ((void (*)(id, SEL))SCNOriginalLabelAwake)(self, _cmd);
+    if (!SCNEnabled || !SCNBundleIsAllowed(nil)) return;
+    if (self.text.length > 0) {
+        NSString *t = SCNTranslate(self.text);
+        if (t != self.text && ![t isEqualToString:self.text]) self.text = t;
+    }
+    if (self.attributedText.length > 0) {
+        NSAttributedString *t = SCNTranslatedAttributed(self.attributedText);
+        if (![t isEqualToAttributedString:self.attributedText]) self.attributedText = t;
+    }
+}
+
+static void SCNHookCellAwake(UITableViewCell *self, SEL _cmd) {
+    ((void (*)(id, SEL))SCNOriginalCellAwake)(self, _cmd);
+    if (SCNEnabled && SCNBundleIsAllowed(nil)) {
+        SCNLocalizeViewTree(self.contentView);
+    }
+}
+
+static void SCNHookButtonSetTitle(UIButton *self, SEL _cmd, NSString *title, UIControlState state) {
+    ((void (*)(id, SEL, NSString *, UIControlState))SCNOriginalButtonSetTitle)(self, _cmd, SCNMaybeTranslate(title), state);
+}
+
+static void SCNHookButtonSetAttributedTitle(UIButton *self, SEL _cmd, NSAttributedString *title, UIControlState state) {
+    ((void (*)(id, SEL, NSAttributedString *, UIControlState))SCNOriginalButtonSetAttributedTitle)
+        (self, _cmd, SCNMaybeTranslateAttributed(title), state);
+}
+
+static void SCNHookBarItemSetTitle(UIBarButtonItem *self, SEL _cmd, NSString *title) {
+    ((void (*)(id, SEL, NSString *))SCNOriginalBarItemSetTitle)(self, _cmd, SCNMaybeTranslate(title));
+}
+
+static void SCNHookTabItemSetTitle(UITabBarItem *self, SEL _cmd, NSString *title) {
+    ((void (*)(id, SEL, NSString *))SCNOriginalTabItemSetTitle)(self, _cmd, SCNMaybeTranslate(title));
+}
+
+static void SCNHookNavItemSetTitle(UINavigationItem *self, SEL _cmd, NSString *title) {
+    ((void (*)(id, SEL, NSString *))SCNOriginalNavItemSetTitle)(self, _cmd, SCNMaybeTranslate(title));
+}
+
+static void SCNHookNavItemSetBackTitle(UINavigationItem *self, SEL _cmd, NSString *title) {
+    ((void (*)(id, SEL, NSString *))SCNOriginalNavItemSetBackTitle)(self, _cmd, SCNMaybeTranslate(title));
+}
+
+static void SCNHookNavItemSetPrompt(UINavigationItem *self, SEL _cmd, NSString *prompt) {
+    ((void (*)(id, SEL, NSString *))SCNOriginalNavItemSetPrompt)(self, _cmd, SCNMaybeTranslate(prompt));
+}
+
+static void SCNHookSegmentSetTitle(UISegmentedControl *self, SEL _cmd, NSString *title, NSUInteger segment) {
+    ((void (*)(id, SEL, NSString *, NSUInteger))SCNOriginalSegmentSetTitle)(self, _cmd, SCNMaybeTranslate(title), segment);
+}
+
+static void SCNHookViewControllerSetTitle(UIViewController *self, SEL _cmd, NSString *title) {
+    ((void (*)(id, SEL, NSString *))SCNOriginalViewControllerSetTitle)(self, _cmd, SCNMaybeTranslate(title));
+}
+
+static void SCNHookAlertSetMessage(UIAlertController *self, SEL _cmd, NSString *message) {
+    ((void (*)(id, SEL, NSString *))SCNOriginalAlertSetMessage)(self, _cmd, SCNMaybeTranslate(message));
+}
+
+static void SCNHookTextFieldSetPlaceholder(UITextField *self, SEL _cmd, NSString *placeholder) {
+    ((void (*)(id, SEL, NSString *))SCNOriginalTextFieldSetPlaceholder)(self, _cmd, SCNMaybeTranslate(placeholder));
+}
+
+static void SCNHookSearchBarSetPlaceholder(UISearchBar *self, SEL _cmd, NSString *placeholder) {
+    ((void (*)(id, SEL, NSString *))SCNOriginalSearchBarSetPlaceholder)(self, _cmd, SCNMaybeTranslate(placeholder));
+}
+
+static void SCNLocalizeViewTree(UIView *view) {
+    if (view == nil) return;
+    if ([view isKindOfClass:[UILabel class]]) {
+        UILabel *lbl = (UILabel *)view;
+        if (lbl.text.length > 0) {
+            NSString *t = SCNTranslate(lbl.text);
+            if (t != lbl.text && ![t isEqualToString:lbl.text]) lbl.text = t;
+        }
+        if (lbl.attributedText.length > 0) {
+            NSAttributedString *t = SCNTranslatedAttributed(lbl.attributedText);
+            if (![t isEqualToAttributedString:lbl.attributedText]) lbl.attributedText = t;
+        }
+    } else if ([view isKindOfClass:[UIButton class]]) {
+        UIButton *btn = (UIButton *)view;
+        NSString *cur = [btn titleForState:UIControlStateNormal];
+        if (cur.length > 0) {
+            NSString *t = SCNTranslate(cur);
+            if (t != cur && ![t isEqualToString:cur]) [btn setTitle:t forState:UIControlStateNormal];
+        }
+        NSAttributedString *attr = [btn attributedTitleForState:UIControlStateNormal];
+        if (attr.length > 0) {
+            NSAttributedString *t = SCNTranslatedAttributed(attr);
+            if (![t isEqualToAttributedString:attr]) [btn setAttributedTitle:t forState:UIControlStateNormal];
+        }
+    } else if ([view isKindOfClass:[UITextField class]]) {
+        UITextField *field = (UITextField *)view;
+        if (field.placeholder.length > 0) {
+            NSString *t = SCNTranslate(field.placeholder);
+            if (t != field.placeholder && ![t isEqualToString:field.placeholder]) field.placeholder = t;
+        }
+    } else if ([view isKindOfClass:[UISearchBar class]]) {
+        UISearchBar *bar = (UISearchBar *)view;
+        if (bar.placeholder.length > 0) {
+            NSString *t = SCNTranslate(bar.placeholder);
+            if (t != bar.placeholder && ![t isEqualToString:bar.placeholder]) bar.placeholder = t;
+        }
+    } else if ([view isKindOfClass:[UISegmentedControl class]]) {
+        UISegmentedControl *seg = (UISegmentedControl *)view;
+        NSInteger count = (NSInteger)seg.numberOfSegments;
+        for (NSInteger i = 0; i < count; i++) {
+            NSString *cur = [seg titleForSegmentAtIndex:(NSUInteger)i];
+            if (cur.length > 0) {
+                NSString *t = SCNTranslate(cur);
+                if (t != cur && ![t isEqualToString:cur]) [seg setTitle:t forSegmentAtIndex:(NSUInteger)i];
+            }
+        }
+    }
+    for (UIView *sub in view.subviews) {
+        SCNLocalizeViewTree(sub);
+    }
+}
+
+static void SCNHookViewWillAppear(UIViewController *self, SEL _cmd, BOOL animated) {
+    ((void (*)(id, SEL, BOOL))SCNOriginalViewWillAppear)(self, _cmd, animated);
+    if (!SCNEnabled || !self.isViewLoaded || !SCNBundleIsAllowed(nil)) return;
+    if (self.navigationItem.title.length > 0) {
+        NSString *t = SCNTranslate(self.navigationItem.title);
+        if (t != self.navigationItem.title && ![t isEqualToString:self.navigationItem.title]) {
+            self.navigationItem.title = t;
+        }
+    }
+    if (self.tabBarItem.title.length > 0) {
+        NSString *t = SCNTranslate(self.tabBarItem.title);
+        if (t != self.tabBarItem.title && ![t isEqualToString:self.tabBarItem.title]) {
+            self.tabBarItem.title = t;
+        }
+    }
+    SCNLocalizeViewTree(self.view);
+}
+
+#pragma mark - LiveContainer Classic Mode Support
+
+static void SCNEnsurePreloadInLiveContainer(void) {
+    // LiveContainer 3.8.x (add-on support) no longer consumes
+    // Library/preloadLibraries.txt. Only append to an existing list kept by
+    // legacy setups; never create a new inert file.
+    NSString *libDir = [SCNContainerHome() stringByAppendingPathComponent:@"Library"];
+    NSString *preloadFile = [libDir stringByAppendingPathComponent:@"preloadLibraries.txt"];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if (![fm fileExistsAtPath:preloadFile]) return;
+
+    NSString *entry = @"SideStoreCN.dylib";
+    NSString *existing = [NSString stringWithContentsOfFile:preloadFile encoding:NSUTF8StringEncoding error:nil] ?: @"";
+    if ([existing containsString:entry]) return;
+
+    NSMutableString *updated = [existing mutableCopy];
+    if (updated.length > 0 && ![updated hasSuffix:@"\n"]) [updated appendString:@"\n"];
+    [updated appendFormat:@"%@\n", entry];
+    if ([updated writeToFile:preloadFile atomically:YES encoding:NSUTF8StringEncoding error:nil]) {
+        SCNPreloadedBeforeLC = YES;
+        NSLog(@"[SideStoreCN] Legacy preload list updated");
+    }
+}
+
+static BOOL SCNHookClassicLaunch(id self, SEL _cmd, NSUInteger classicMode) {
+    SCNEnsurePreloadInLiveContainer();
+    if (SCNOriginalClassicLaunch != NULL) {
+        return ((BOOL (*)(id, SEL, NSUInteger))SCNOriginalClassicLaunch)(self, _cmd, classicMode);
+    }
+    return YES;
+}
+
+#pragma mark - Constructor
+
+__attribute__((constructor))
+static void SCNBootstrap(void) {
+    SCNInitializeDictionary();
+    SCNRegisterSwiftUICallback(&SCNSwiftUIBridgeCallback);
+
+    SCNReplaceMethod([NSBundle class],
+                    @selector(localizedStringForKey:value:table:),
+                    (IMP)&SCNHookLocalized,
+                    &SCNOriginalLocalized);
+
+    SCNReplaceMethod([UILabel class], @selector(setText:), (IMP)&SCNHookLabelSetText, &SCNOriginalLabelSetText);
+    SCNReplaceMethod([UILabel class], @selector(setAttributedText:), (IMP)&SCNHookLabelSetAttributedText, &SCNOriginalLabelSetAttributedText);
+    SCNReplaceMethod([UILabel class], @selector(awakeFromNib), (IMP)&SCNHookLabelAwake, &SCNOriginalLabelAwake);
+    SCNReplaceMethod([UITableViewCell class], @selector(awakeFromNib), (IMP)&SCNHookCellAwake, &SCNOriginalCellAwake);
+
+    SCNReplaceMethod([UIButton class], @selector(setTitle:forState:), (IMP)&SCNHookButtonSetTitle, &SCNOriginalButtonSetTitle);
+    SCNReplaceMethod([UIButton class], @selector(setAttributedTitle:forState:), (IMP)&SCNHookButtonSetAttributedTitle, &SCNOriginalButtonSetAttributedTitle);
+    SCNReplaceMethod([UIBarButtonItem class], @selector(setTitle:), (IMP)&SCNHookBarItemSetTitle, &SCNOriginalBarItemSetTitle);
+    SCNReplaceMethod([UITabBarItem class], @selector(setTitle:), (IMP)&SCNHookTabItemSetTitle, &SCNOriginalTabItemSetTitle);
+    SCNReplaceMethod([UINavigationItem class], @selector(setTitle:), (IMP)&SCNHookNavItemSetTitle, &SCNOriginalNavItemSetTitle);
+    SCNReplaceMethod([UINavigationItem class], @selector(setBackButtonTitle:), (IMP)&SCNHookNavItemSetBackTitle, &SCNOriginalNavItemSetBackTitle);
+    SCNReplaceMethod([UINavigationItem class], @selector(setPrompt:), (IMP)&SCNHookNavItemSetPrompt, &SCNOriginalNavItemSetPrompt);
+    SCNReplaceMethod([UISegmentedControl class], @selector(setTitle:forSegmentAtIndex:), (IMP)&SCNHookSegmentSetTitle, &SCNOriginalSegmentSetTitle);
+    SCNReplaceMethod([UIViewController class], @selector(setTitle:), (IMP)&SCNHookViewControllerSetTitle, &SCNOriginalViewControllerSetTitle);
+    SCNReplaceMethod([UIAlertController class], @selector(setMessage:), (IMP)&SCNHookAlertSetMessage, &SCNOriginalAlertSetMessage);
+    SCNReplaceMethod([UITextField class], @selector(setPlaceholder:), (IMP)&SCNHookTextFieldSetPlaceholder, &SCNOriginalTextFieldSetPlaceholder);
+    SCNReplaceMethod([UISearchBar class], @selector(setPlaceholder:), (IMP)&SCNHookSearchBarSetPlaceholder, &SCNOriginalSearchBarSetPlaceholder);
+    SCNReplaceMethod([UIViewController class], @selector(viewWillAppear:), (IMP)&SCNHookViewWillAppear, &SCNOriginalViewWillAppear);
+
+    Class lcUtils = NSClassFromString(@"LCSharedUtils");
+    if (lcUtils != Nil) {
+        SCNReplaceMethod(lcUtils,
+                        NSSelectorFromString(@"launchToGuestAppWithClassicMode:"),
+                        (IMP)&SCNHookClassicLaunch,
+                        &SCNOriginalClassicLaunch);
+        NSLog(@"[SideStoreCN] LC classic launch hook ready.");
+    }
+
+    NSLog(@"[SideStoreCN] Hooks armed; earlyPreload=%d builtinSideStore=%d",
+          SCNPreloadedBeforeLC, SCNBuiltinSideStoreContext);
+}

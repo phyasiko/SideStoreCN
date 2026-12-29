@@ -1,0 +1,126 @@
+name: build
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - '.gitignore'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# 同一分支只保留一个在途构建；不取消正在进行的构建，避免 Release 发布中途被打断
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    # 使用 Intel 标准 runner 规避 macOS arm64 容量排队；交叉编译仍产出 arm64 产物
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Show Xcode
+        run: xcodebuild -version && xcrun --sdk iphoneos --show-sdk-path
+
+      - name: Build dylib
+        run: |
+          set -euo pipefail
+          bash scripts/build.sh 2>&1 | tee build.log
+
+      - name: Verify
+        run: |
+          set -euo pipefail
+          file dist/SideStoreCN.dylib
+          ARCHS="$(xcrun lipo -archs dist/SideStoreCN.dylib)"
+          echo "archs: $ARCHS"
+          test "$ARCHS" = "arm64"
+          codesign --verify --strict --verbose=2 dist/SideStoreCN.dylib
+          ( cd dist && shasum -a 256 -c SHA256SUMS.txt )
+          SYMS="$(nm -gU dist/SideStoreCN.dylib)"
+          printf '%s\n' "$SYMS" | grep -q "_SCNTranslateSwiftUIKey"
+          printf '%s\n' "$SYMS" | grep -q "_SCNRegisterSwiftUICallback"
+          python3 - <<'PY'
+          import json, struct
+
+          data = open("dist/SideStoreCN.dylib", "rb").read()
+          expected = len(json.load(open("Resources/zh-Hans.min.json", encoding="utf-8"))["translations"])
+          _, _, _, _, ncmds, _, _, _ = struct.unpack_from("<IIIIIIII", data, 0)
+          off = 32
+          found = False
+          for _ in range(ncmds):
+              cmd, cmdsize = struct.unpack_from("<II", data, off)
+              if cmd == 0x19:
+                  nsects = struct.unpack_from("<I", data, off + 64)[0]
+                  so = off + 72
+                  for _ in range(nsects):
+                      if data[so:so + 16].split(b"\0", 1)[0] == b"__scn_json":
+                          size = struct.unpack_from("<Q", data, so + 40)[0]
+                          foff = struct.unpack_from("<I", data, so + 48)[0]
+                          parsed = json.loads(data[foff:foff + size].rstrip(b"\0").decode("utf-8"))
+                          count = len(parsed["translations"])
+                          assert count == expected, (count, expected)
+                          found = True
+                      so += 80
+              off += cmdsize
+          assert found, "missing __TEXT,__scn_json"
+          print("VERIFY OK: arm64, ad-hoc signed, valid SHA256SUMS, embedded __scn_json with %d translations" % expected)
+          PY
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: SideStoreCN-dylib
+          path: |
+            dist/SideStoreCN.dylib
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Upload log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Publish Release
+        if: success() && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_NUM: ${{ github.run_number }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          VERSION="$(tr -d '\r\n' < VERSION)"
+          case "$VERSION" in
+            [0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "Invalid VERSION: $VERSION" >&2; exit 1 ;;
+          esac
+          TAG="build-${RUN_NUM}"
+          TITLE="SideStoreCN v${VERSION} (Build ${RUN_NUM})"
+          NOTES=$'版本 v'"${VERSION}"$' · Build '"${RUN_NUM}"$' · commit '"${TARGET_SHA:0:7}"$'\n'
+          NOTES+=$'arm64 / iOS 15+，内置 2045 条简体中文翻译。适配 LiveContainer 二合一：将固定文件名 SideStoreCN.dylib 放入 Documents/Tweaks/UIAddOns/ 后重启 LiveContainer。'
+          RELEASE_DIR="${RUNNER_TEMP}/sidestoretranslator-release"
+          mkdir -p "$RELEASE_DIR"
+          cp dist/SideStoreCN.dylib "$RELEASE_DIR/SideStoreCN.dylib"
+          cp dist/SHA256SUMS.txt "$RELEASE_DIR/SHA256SUMS.txt"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              "$RELEASE_DIR/SideStoreCN.dylib" \
+              "$RELEASE_DIR/SHA256SUMS.txt" --clobber
+          else
+            gh release create "$TAG" \
+              "$RELEASE_DIR/SideStoreCN.dylib" \
+              "$RELEASE_DIR/SHA256SUMS.txt" \
+              --title "$TITLE" \
+              --notes "$NOTES" \
+              --target "$TARGET_SHA"
+          fi
