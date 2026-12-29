@@ -99,6 +99,19 @@ for field in ["uiFontPolicyVersion", "uiFontMediumHits", "uiFontRegularHits",
               "lateNavTitleFixes", "lateTabTitleFixes", "sideStoreDetectedAt"]:
     check("status field: " + field, field in mm and field in readme)
 
+# Guard against duplicate colons in case labels (e.g. "case 0x8BB8: /* 许 */:"),
+# which broke the v1.2.5 build and cannot be caught by clang on Windows.
+bad_cases = []
+for lineno, line in enumerate(mm.splitlines(), 1):
+    stripped = re.sub(r"/\*.*?\*/", "", line).strip()
+    if not stripped.startswith("case "):
+        continue
+    for seg in re.split(r"\bcase\b", stripped)[1:]:
+        if seg.count(":") != 1:
+            bad_cases.append(lineno)
+            break
+check("each case label has exactly one colon", not bad_cases, str(bad_cases))
+
 # Removed legacy callback API must stay gone.
 for name in ["SCNRegisterSwiftUICallback", "SCNTranslateSwiftUIKey", "SCNSwiftUIBridgeCallback"]:
     check("legacy symbol removed: " + name, name not in mm and name not in read("scripts/build.sh"))

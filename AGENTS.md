@@ -189,6 +189,7 @@ LiveContainer 通过 `PassthroughWindow`（`UIWindowLevelAlert`）注入 `LC <ve
 - 拆分工作流后 `run_number` 按各自文件计数；Release tag 为 `build-15intel-<run_number>` / `build-26intel-<run_number>`。
 - 改 `VERSION` 必须同步 README 徽章、README 目录表、AGENTS「最后更新」；`scripts/check.py` 会校验。
 - `Sources/SideStoreCN.mm` 磁盘 CRLF / git blob LF；其他源码与工作流 LF。
+- **Windows 无 clang，语法错误只能在 Actions 暴露**：v1.2.5 首次编译因 `case 0x8BB8: /* 许 */:` 注释后多写一个冒号失败（17 秒即报错）。改 `switch`/大括号后先人工数冒号与括号；`scripts/check.py` 已加「每个 case 标签恰有一个冒号」检查。
 - 系统任务通知不是用户确认；推送/编译只能由用户明确指令触发。
 
 ### 10.6 验证方法（真机反馈必须量化）

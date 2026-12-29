@@ -778,8 +778,8 @@ static BOOL SCNIsCandidateText(NSString *text) {
         case 'N': case 'E': case 'T': case 'D': case 'U': case 'A': case 'L':
         case 'S': case 'F': case 'C':
         case 0x540D: /* 名 */ case 0x7535: /* 电 */ case 0x7C7B: /* 类 */
-        case 0x5F00: /* 开 */ case 0x754C: /* 界 */ case 0x8D44: /* 资 */
-        case 0x8BB8: /* 许 */:
+        case 0x5F00: /* 开 */ case 0x754C: /* 界 */
+        case 0x8D44: /* 资 */ case 0x8BB8: /* 许 */
             return YES;
         default:
             return NO;
