@@ -71,33 +71,52 @@ for fn in ["SCNTranslateSwiftUIText", "SCNNotifySwiftUIFontBridge"]:
     check("header declares " + fn, fn in header)
     check("mm defines " + fn, re.search(r'extern "C"[^;{]*\b%s\s*\(' % fn, mm) is not None)
 
-# Typography policy markers (account labels / credits rows / cached 17pt fonts).
-for marker in ["SCNAccountFieldTexts", "SCNCreditsRoleTexts", "SCNCreditsValueTexts",
-               "SCNMediumFontForSize", "SCNRegularFontForSize", "SCNFontMatchesTarget",
-               "SCNHideOverlayWindowForLabel"]:
-    check("font policy: " + marker, marker in mm)
-check("font bridge version field", "swiftUIFontBridgeVersion" in mm and "swiftUIFontBridgeVersion" in readme)
-# Weight comparison must not rely on UIFont -isEqual: (Regular == Medium there).
-check("font weight uses descriptor trait", "UIFontWeightTrait" in mm and "SCNFontMatchesTarget" in mm)
-# Candidate-text filtering must not gate settings-row detection (v1.2.5 first
-# draft skipped rows such as "Change App Icon" / "Date" / "Send Feedback").
-check("candidate filter decoupled from settings-row detection",
-      "BOOL maybeSettingsRow = SCNIsBoldSystem17Font(font);" in mm and
-      "!textCandidate && SCNIsBoldSystem17Font" not in mm)
+# Typography policy (v1.2.7: only list rows and the three credits values).
+for marker in ["SCNCreditsValueTexts", "SCNFontMatches", "SCNIsBoldSystem17Font",
+               "SCNNormalizeLabelFontIfNeeded", "SCNIsSettingsController",
+               "SCNShouldBlankVersionOverlayText", "SCNBlankOverlayText",
+               "SCNVersionOverlaySuppressed"]:
+    check("typography/watermark marker: " + marker, marker in mm)
+# Build fingerprint must follow VERSION so status.json on the device identifies the dylib.
+check("SCNBuildTag matches VERSION",
+      re.search(r'SCNBuildTag\[\]\s*=\s*"%s"' % re.escape(version), mm) is not None, version)
+# The remoted account / credits-role re-weighting and the v1.2.4-v1.2.6 heavy
+# hooks must stay out: they never visibly worked and caused on-device lag.
+for name in ["SCNAccountFieldTexts", "SCNCreditsRoleTexts", "SCNDiagRecord",
+             "SCNSetLabelFont", "SCNHookLabelSetFont", "SCNOriginalLabelSetFont",
+             "SCNHookViewDidAppear", "SCNReassertTabBarLayout", "SCNSweepAllWindows",
+             "SCNHideOverlayWindowForLabel", '@"diag.json"', "NSFontAttributeName",
+             "@selector(setFont:)", "@selector(viewDidAppear:)",
+             "@selector(didMoveToWindow)"]:
+    check("removed machinery absent: " + name, name not in mm)
+# Account fields and credits role labels must not appear in any font-target set.
+m = re.search(r"SCNCreditsValueTexts\(void\).*?return texts;", mm, re.S)
+credits_block = m.group(0) if m else ""
+for text in ["SideStore 团队", "SideStore Team", "Fabian (thdev)", "Chris (LitRitt)"]:
+    check("credits value in set: " + text, text in credits_block)
+for banned in ["开发者", "界面设计器", "资源设计器", "许可证", "Developers", "UI Designer",
+               "Asset Designer", "Licenses", "名称", "电子邮箱", "类型", "Name", "Email", "Type"]:
+    check("credits set excludes: " + banned, '"%s"' % banned not in credits_block)
+# Weight/identity checks must not rely on UIFont -isEqual:.
+check("font identity uses fontName", "[font.fontName isEqualToString:target.fontName]" in mm)
+check("no UIFont isEqual: on rewritten fonts", "[font isEqual:" not in mm)
 # Titles must be translated before the original viewWillAppear: (iOS 26 bar layout).
 m = re.search(r"static void SCNHookViewWillAppear\(.*?^\}", mm, re.S | re.M)
 seg = m.group(0) if m else ""
 check("viewWillAppear translates titles before original",
       0 <= seg.find("navTitle") < seg.find("SCNOriginalViewWillAppear"))
-# Version watermark: only label is not enough, its alert-level window must be hidden.
-check("overlay window hiding is class-guarded",
-      "SCNHideOverlayWindowForLabel" in mm and "PassthroughWindow" in mm)
+# Watermark must be blanked by text, never by hiding the label or its window.
+check("watermark blanked with newline", 'SCNBlankOverlayText = @"\\n"' in mm)
+check("watermark hiding removed", "label.hidden" not in mm and "window.hidden" not in mm)
 agents = read("AGENTS.md")
 check("AGENTS.md mentions current version", ("v%s" % version) in agents)
 check("AGENTS.md last-updated matches VERSION", ("最后更新：v%s" % version) in agents)
-for field in ["uiFontPolicyVersion", "uiFontMediumHits", "uiFontRegularHits",
-              "lateNavTitleFixes", "lateTabTitleFixes", "sideStoreDetectedAt"]:
+for field in ["schemaVersion", "buildTag", "versionOverlaySuppressed", "swiftUIFontBridgeVersion"]:
     check("status field: " + field, field in mm and field in readme)
+for field in ["sideStoreDetectedAt", "uiFontPolicyVersion", "uiFontMediumHits", "uiFontAttributedHits",
+              "viewAppearSweeps", "layoutReasserts", "postLoadSweeps", "lateNavTitleFixes",
+              "lateTabTitleFixes", "processName"]:
+    check("status field removed: " + field, field not in mm and field not in readme)
 
 # Guard against duplicate colons in case labels (e.g. "case 0x8BB8: /* 许 */:"),
 # which broke the v1.2.5 build and cannot be caught by clang on Windows.

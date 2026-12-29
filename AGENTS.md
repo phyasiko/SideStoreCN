@@ -1,7 +1,7 @@
 # SideStoreCN — 维护者与 AI 交接手册
 
 > 本文件面向接续本项目的 AI 或新维护者。目标：不用翻聊天记录，读完即可按项目既有规范继续定位问题、改代码、验证与发布。
-> 最后更新：v1.2.5（2026-12-30）。
+> 最后更新：v1.2.7（2026-12-30）。
 
 ## 1. 项目是什么
 
@@ -15,7 +15,7 @@
 
 | 路径 | 作用 |
 | --- | --- |
-| `Sources/SideStoreCN.mm` | 词典加载/校验、状态文件、多层翻译钩子（NSBundle / CFBundle interpose / UIKit 控件 / 视图树）、LiveContainer 预加载与经典启动钩子、版本水印隐藏、**UIKit 字体策略** |
+| `Sources/SideStoreCN.mm` | 词典加载/校验、状态文件、多层翻译钩子（NSBundle / CFBundle interpose / UIKit 控件 / 视图树）、LiveContainer 预加载与经典启动钩子、版本水印文本置空、**轻量 UIKit 字体策略** |
 | `Sources/SwiftUITextBridge.swift` | 替换 SwiftUI 文本初始化器（`Text`、`LocalizedStringKey`）与字体静态工厂（`Font.system` 两个重载、`Font.headline`）；只持有 Swift ABI |
 | `Sources/SwiftUIImports.m` | 镜像加载回调 + litehook 重绑定，仅限 `SideStoreApp.framework` |
 | `Sources/SCNSwiftUIBridge.h` | Swift ↔ Objective-C++ 的 C ABI 声明 |
@@ -59,43 +59,49 @@
 4. SwiftUI：`SwiftUIImports.m` 在 `SideStoreApp.framework` 镜像加载时用 litehook 重绑定三个符号到 `SwiftUITextBridge.swift` 的包装（`Text.init<StringProtocol>`、`LocalizedStringKey.init(stringLiteral:)`、`LocalizedStringKey.init(_:)`），翻译命中返回 `Text(verbatim:)` / 译文键，否则回退原生实现。
    - 未重绑定字符串插值初始化器，`Text("... \(x)")` 可能仍为英文。
 
-### 4.3 字体策略（v1.2.5，uiFontPolicyVersion=4）
-UIKit 侧入口 `SCNNormalizeLabelFontIfNeeded`（挂在 label `setText:` / `setAttributedText:` / `awakeFromNib` / `didMoveToWindow` 与视图树遍历后）。先用「长度 2–16 + 首字符白名单」做候选文本过滤；非候选文本只有 17pt `boldSystem` 才继续（响应链找 `SettingsViewController`），其余直接返回，不进入进程检测。
+### 4.3 字体策略（v1.2.7：只保留两处 UIKit 调整 + SwiftUI 子页字重桥接）
+v1.2.4–v1.2.6 曾对账户字段与致谢左四做 Medium 重排，并引入富文本改写、`setFont:` 钩子、`viewDidAppear:` / 全窗口补扫、`diag.json` 等重型机制；真机反馈字重未变且进程变卡，v1.2.7 将这些全部删除，源码回到 v1.2.3 的轻量基线并只修正判等方式。
 
 | 对象 | 识别方式 | 目标字体 |
 | --- | --- | --- |
 | 设置顶层列表行 | `SettingsViewController` 内、`boldSystem 17pt` | `systemFontOfSize:17 weight:UIFontWeightMedium` |
-| 账户区字段名：名称 / 电子邮箱 / 类型 | 文本集合（中/英），按当前字号生成 | `systemFontOfSize:<size> weight:UIFontWeightMedium` |
-| 致谢区左侧角色：开发者 / 界面设计器 / 资源设计器 / 许可证 | 文本集合（中/英），按当前字号生成 | 同上（Medium） |
-| 致谢区右侧名称：SideStore 团队 / Fabian (thdev) / Chris (LitRitt) | 文本集合（中/英），按当前字号生成 | `systemFontOfSize:<size>`（Regular） |
+| 致谢区右侧名称：SideStore 团队 / Fabian (thdev) / Chris (LitRitt) | 文案集合（中/英，`SCNCreditsValueTexts`） | `systemFontOfSize:<size>`（Regular） |
+| 账户区字段名（名称 / 电子邮箱 / 类型） | 不改写 | 保持原样 |
+| 致谢区左侧角色（开发者 / 界面设计器 / 资源设计器 / 许可证） | 不改写 | 保持原样 |
 
-- **关键教训**：不要用 `UIFont -isEqual:` 判断字重是否已生效——iOS 会把同字号的 system Regular 与 Medium 判为相等（symbolic traits 相同），v1.2.4 因此跳过 Regular→Medium 改写，真机完全没变。现用 `SCNFontMatchesTarget` 比较 `UIFontDescriptorTraitsAttribute` 里的 `UIFontWeightTrait`（Regular 0.0 / Medium 0.23，容差 0.02）。
-- **关键教训**：不要把「17pt 字号过滤」放在文本匹配之前。v1.2.4 的 `if (!SCNFontIsSize17(font)) return;` 曾挡住文本分支；现在文本匹配不依赖字号，按 `font.pointSize` 生成目标字体。
-- 目标字体：17pt 用 `dispatch_once` 单例缓存（`SCNMediumFontForSize` / `SCNRegularFontForSize`），其他字号按需创建。
-- 原始 storyboard 事实：设置列表行 `boldSystem 17`；账户字段名 `system 17`（带 0.8 alpha 白色）；致谢左四 `system 17`；致谢右三 `system semibold 17`；账户右侧值标签是 `semibold 17`（不属于调整范围）。左侧标签为 0.8 alpha 次级白，即使字重与列表行一致，观感仍比纯白列表行略淡；若用户仍嫌不够，可考虑同时提亮为纯白（需先征得同意）。
-- SwiftUI 侧（`SwiftUITextBridge.swift`）：`Font.system(size:weight:design:)` 两个重载在 `15 <= size <= 18` 且 weight 为 `.semibold` / `.bold` 时改为 `.medium`；`Font.headline` 改为 `Font.body.weight(.medium)`；其余透传。仅重绑定静态工厂，不重绑定带 `self` 的方法（ABI 风险）。
-- 状态字段：`swiftUIFontBridgeVersion`（2）、`swiftUIFontBridgeHit`；UIKit 侧 `uiFontPolicyVersion`（4）、`uiFontMediumHits`、`uiFontRegularHits`（实际改写次数，防抖刷新 status）。
+- 入口只有 `UILabel setText:` / `setAttributedText:` / `awakeFromNib:`、`UITableViewCell awakeFromNib:` 与视图树遍历；没有 `setFont:` 钩子、没有 `didMoveToWindow`、没有 `viewDidAppear`。
+- 快速返回顺序：先看 `label.font` 是否 17pt 粗体，或文案是否属于致谢三名称；都不是直接返回（不查进程、不遍历响应链）。只有 17pt 粗体行才沿响应链找 `SettingsViewController`。
+- **关键教训**：不要用 `UIFont -isEqual:` 判断字重。iOS 把同字号 system Regular / Medium / Semibold 判为相等；v1.2.3 的致谢三名称改写因此是静默空操作（截图里一直是 semibold）。现用 `SCNFontMatches` 比较 `fontName`（先比 `pointSize`）。
+- 原始 storyboard 事实：设置列表行 `boldSystem 17`；账户字段名 `system 17`（0.8 alpha）；致谢左四 `system 17`；致谢右三 `system semibold 17`。
+- SwiftUI 侧（`SwiftUITextBridge.swift`）：`Font.system(size:weight:design:)` 两个重载在 `15 <= size <= 18` 且 weight 为 `.semibold` / `.bold` 时改为 `.medium`；`Font.headline` 改为 `Font.body.weight(.medium)`；其余透传。只重绑定静态工厂，不重绑定带 `self` 的方法。
+- 状态字段：`swiftUIFontBridgeVersion`（2）、`swiftUIFontBridgeHit`。
+- **不要重新引入**：账户 / 致谢左四的字重重排、富文本 `NSFontAttributeName` 改写、`setFont:` swizzle、`viewDidAppear` 定时补扫、`diag.json`。用户明确要求删除并已确认这些改动无效且拖慢进程。
 
-### 4.4 版本水印隐藏与叠加窗口
-LiveContainer 通过 `PassthroughWindow`（`UIWindowLevelAlert`）注入 `LC <ver>, SS <ver>\niOS <ver> (<build>), <device>` 标签，会压住 SideStore 底部标签栏。`SCNIsLiveContainerVersionOverlayText` 按前缀/分隔符匹配；`SCNShouldHideVersionOverlayLabel` 隐藏标签，并在标签已挂载到窗口时通过 `SCNHideOverlayWindowForLabel` 把整个 `PassthroughWindow` 设为 `hidden`（仅当窗口类名含 `PassthroughWindow`，绝不触碰 SideStore 自身窗口）。`SCNHookLabelDidMoveToWindow` 也做同样检查，覆盖「label 先入窗、后设文本」的时序。
+### 4.4 版本水印（空白行替换）
+LiveContainer 通过 `PassthroughWindow`（`UIWindowLevelAlert`）注入 `LC <ver>, SS <ver>\niOS <ver> (<build>), <device>` 标签。
+- `SCNIsLiveContainerVersionOverlayText` 按前缀/分隔符匹配（长度 ≥16、`LC ` 开头、含 `, SS ` 与 `iOS `）。
+- 命中后不隐藏 label、也不隐藏 `PassthroughWindow`，而是把文本替换为 `SCNBlankOverlayText = @"\n"`（空白行）：窗口层级与 label 尺寸都不变，只画空内容。记录 `versionOverlaySuppressed=true` 并打日志 `Version overlay text replaced with a blank line`。
+- 覆盖入口：`UILabel setText:`、`setAttributedText:`（用首段属性构造空行富文本）、`awakeFromNib:`、视图树遍历 `SCNLocalizeViewTree`。
+- 原因：v1.2.5 隐藏整个 Alert 级窗口改变了窗口层级；用户反馈进入 SideStore 时导航标题/浮动标签栏下坠、点一下才复位，要求改为空白行文本。**不要再 `hidden = YES`**。
 
 ### 4.5 标题翻译时机（iOS 26 布局兼容）
-`SCNHookViewWillAppear` 先翻译 `navigationItem.title` 与 `tabBarItem.title`，再调用原 `viewWillAppear:`，最后才做视图树本地化；这样 UIKit 与 SideStore 的标题模式/浮动标签栏布局首遍就拿到最终文案，避免在 `viewWillAppear` 之后再改标题导致 iOS 26 导航标题/标签栏文字位置偏下、点击后才复位。计数 `lateNavTitleFixes` / `lateTabTitleFixes` 用于确认是否真的存在「晚翻译」；若两者为 0 且错位仍出现，则问题在 SideStore 上游的 iOS 26 标题模式/浮动标签栏兼容逻辑（`AltStore/TabBarController.swift` 自带大量 `applyTitleModes` / `reassertTitleMode` / `snapToTopIfNeeded` 变通代码，点按 tab 会触发 `reassertTitleMode` 修复）。
+`SCNHookViewWillAppear` 先翻译 `navigationItem.title` 与 `tabBarItem.title`，再调用原 `viewWillAppear:`，最后 `SCNLocalizeViewTree(self.view)`。这样 UIKit 与 SideStore 的标题模式/浮动标签栏布局首遍就拿到最终文案。不做 `viewDidAppear` 补扫、不主动 `layoutIfNeeded` 重放布局。
+- 当前对「进入时标题/标签文字下坠、点一下才恢复」的处理重点是把版本水印改为空白行文本（避免隐藏窗口扰动布局）。
+- 若真机仍复现，优先归因 SideStore 上游 `AltStore/TabBarController.swift` 的 iOS 26 title-mode 变通（`applyTitleModes` / `reassertTitleMode` / `snapToTopIfNeeded`，点按 tab 会触发 `reassertTitleMode` 修复），不要在模块里强行改导航栏/标签栏布局。
 
 ## 5. 诊断
 
-- 状态文件：`<LC_HOME_PATH>/Documents/SideStoreCN/status.json`（`LC_HOME_PATH` 缺失时用 `NSHomeDirectory()`）。关键字段：
-  - `status`、`language`、`source`（`embedded`/`external`）、`translationCount`（2045）、`maxKeyLength`（310）、`externalJSONFound`
+- 状态文件：`<LC_HOME_PATH>/Documents/SideStoreCN/status.json`（`schemaVersion=2`，`LC_HOME_PATH` 缺失时用 `NSHomeDirectory()`）。字段：
+  - `buildTag`（编译进 dylib 的版本号，须等于 `VERSION`；先确认它再讨论改动是否生效）
+  - `status`、`language`、`source`（`embedded` / `external`）、`translationCount`（2045）、`maxKeyLength`（310）、`externalJSONFound`
   - `preloadedBeforeLC`：本次进程是否由 preload 队列进入（此时 `LC_HOME_PATH` 尚未设置）
   - `classicLaunchHookInstalled`、`sideStoreContext`、`sideStoreProcess`（当前是否已识别为 SideStore 进程）
   - `swiftUITextBridgeVersion`（3）、`swiftUITextBridgeHit`、`swiftUITextBridgeFirstKey`
   - `swiftUIFontBridgeVersion`（2）、`swiftUIFontBridgeHit`
-  - `uiFontPolicyVersion`（4）、`uiFontMediumHits`、`uiFontRegularHits`
-  - `lateNavTitleFixes`、`lateTabTitleFixes`
-  - `sideStoreDetectedAt`（首次识别为 SideStore 的 Unix 秒，0 表示从未识别）
+  - `versionOverlaySuppressed`：版本水印是否已被替换为空白行
   - `checkedAt`（Unix 秒）
-- 日志：Console 过滤 `[SideStoreCN]`。
-- 判断方法：`sideStoreProcess=false` 且 `checkedAt` 不更新 → 该次启动没有加载进 SideStore 或识别失败；`swiftUITextBridgeHit=true` → SwiftUI 文本重绑定已生效；`swiftUIFontBridgeHit=true` → SwiftUI 字重桥接至少改写过一次。
+- 日志：Console 过滤 `[SideStoreCN]`（启动日志含 `build=1.2.7`；水印命中打印 `Version overlay text replaced with a blank line`）。
+- 判断方法：先看 `buildTag` 是否等于当前 VERSION——不等说明手机上运行的不是新包；`sideStoreProcess=false` 且 `checkedAt` 不更新 → 该次启动没有加载进 SideStore 或识别失败；`swiftUITextBridgeHit=true` → SwiftUI 文本重绑定已生效；`swiftUIFontBridgeHit=true` → SwiftUI 字重桥接至少改写过一次；`versionOverlaySuppressed=true` → 水印空白化已执行。
 
 ## 6. 本地环境与验证
 
@@ -126,14 +132,12 @@ LiveContainer 通过 `PassthroughWindow`（`UIWindowLevelAlert`）注入 `LC <ve
 
 ## 8. 当前状态与待办
 
-- 已发布：`build-15intel-1` = v1.2.3（`3dbe9bb`）；`build-15intel-2` = v1.2.4（`1de99754`）。
-- v1.2.4 真机反馈（三个问题，v1.2.5 处理）：
-  1. 账户区「名称/电子邮箱/类型」与致谢左侧四项字重仍未变化。像素测量确认仍是 Regular（笔画/H≈0.117–0.126，Medium 列表行为 0.145–0.148）。根因：v1.2.4 用 `[font isEqual:SCNMedium17Font()]` 判等，system Regular 与 Medium 被 `UIFont -isEqual:` 判为相等而跳过改写；且 17pt 前置过滤挡住文本分支。v1.2.5 改为 weight trait 比较 + 不依赖字号的文本匹配。
-  2. 从 LiveContainer 切入 SideStore 后导航栏标题/底部标签栏文字偏下，点按后恢复。怀疑与残留的 Alert 级 `PassthroughWindow` 及在 `viewWillAppear` 之后才改标题有关；v1.2.5 隐藏整个 overlay window、把标题翻译提前到原 `viewWillAppear` 之前，并增加 `lateNavTitleFixes`/`lateTabTitleFixes` 诊断。若仍出现且计数为 0，则属 SideStore 上游 iOS 26 标题模式/浮动标签栏兼容问题，需从上游逻辑找对策。
-  3. 安装 v1.2.4 后首次进入 SideStore 是英文，退后台/重进才中文（v1.2.3 首次即中文）。v1.2.4 未改动预加载代码；初步判断是 UIAddOns 宿主是否已加载新 dylib 并写入 `preloadLibraries.txt` 的时序问题（若替换文件时宿主仍在运行，首次进入不会注入）。v1.2.5 增加 `sideStoreDetectedAt` 与首次识别日志用于区分「未加载」与「加载未识别」；再次出现时让用户提供首次进入后的 status.json / Console `[SideStoreCN]` 日志。
-- v1.2.5 推送前自检补充：`SCNNormalizeLabelFontIfNeeded` 中 `maybeSettingsRow` 不再与 `!textCandidate` 绑定（避免以候选字母开头、但不在白名单集合里的设置行如 `Change App Icon` / `Date` / `Send Feedback` / `Storage Explorer` 漏改）；`scripts/check.py` 增加 5 条不变量（候选过滤与列表行判断解耦、标题翻译先于原 `viewWillAppear:`、水印窗口按类名隐藏、AGENTS 版本与 VERSION 同步）。
-- 待真机验证：v1.2.5 字体是否变为 Medium（`uiFontMediumHits` 应 > 0，`uiFontRegularHits` 记录右三改写）、标题/标签栏错位是否消失或 `late*TitleFixes` 是否 > 0；首次进入是否直接中文。
-- 可选后续：SwiftUI 字符串插值重绑定；把 17pt 策略扩展到更多位置前先核对上游 storyboard；清理历史滞留的 `macos-26-intel` 排队作业；核对 `LCWallpaperAddOn` 的工作流拆分提交（`74e5429`）是否已推送。
+- 已发布：`build-15intel-1` = v1.2.3（`3dbe9bb`）；`build-15intel-2` = v1.2.4（`1de99754`）；`build-26intel-2` = v1.2.5（`af95696`，15-intel run 被取消未发布）。
+- v1.2.6（本地提交 `9732507`，从未推送 / 发布，已作废）：多入口字体重写 + `diag.json` 方案，用户叫停。
+- v1.2.7（当前）：按用户要求回退到 v1.2.3 的轻量字体基线（仅设置列表行 Medium + 致谢右三 Regular + SwiftUI 子页字重桥接），删除账户三项与致谢左四的全部字重代码及 v1.2.4–v1.2.6 的重型钩子 / 诊断；版本水印改为空白行文本（不再隐藏 label / 窗口），标题仍在原 `viewWillAppear` 之前翻译。待用 `build-macos-26-intel` 编译并真机验证。
+- 待真机验证：① 进入 SideStore 时导航标题 / 底部标签是否还下坠；② 设置列表行是否 Medium、致谢右三是否 Regular（SwiftUI 子页字重 `swiftUIFontBridgeHit` 应 true）；③ 是否明显更流畅（不再有 0.5s 防抖写盘、`diag.json`、`setFont:` / `viewDidAppear` 钩子）；④ `versionOverlaySuppressed=true` 且水印不可见。
+- 历史反馈（保留供追溯）：v1.2.4 真机账户 / 致谢字重未变（已通过删除需求解决）；v1.2.4 首次进入英文（判断为宿主替换 dylib 时序，预加载逻辑未变）；v1.2.5 起进程卡顿（因重型钩子，v1.2.7 已删除）。
+- 可选后续：SwiftUI 字符串插值重绑定；清理历史滞留的 `macos-26-intel` 排队作业；核对 `LCWallpaperAddOn` 的工作流拆分提交（`74e5429`）是否已推送。
 
 ## 9. 给接续 AI 的开场提示词（可直接粘贴）
 
@@ -160,18 +164,16 @@ LiveContainer 通过 `PassthroughWindow`（`UIWindowLevelAlert`）注入 `LC <ve
 
 ### 10.1 加载 / 注入
 - 模块没加载时没有任何代码在跑；首次进入内置 SideStore 是否中文，取决于 UIAddOns 宿主是否已加载本 dylib 并把路径写入 `<LC_HOME_PATH>/Library/preloadLibraries.txt`。替换 dylib 时若宿主进程仍在运行，首次进入可能不带模块。
-- 排查顺序：先看 `status.json` 的 `checkedAt` 是否刷新、`sideStoreProcess`、`sideStoreDetectedAt`。`false/0` 且 `checkedAt` 很旧 → 模块未加载（不是识别失败）；`sideStoreProcess=true` 但界面仍英文 → 看 `swiftUITextBridgeHit`、`source`、词典；最后才怀疑翻译逻辑。
+- 排查顺序：先看 `status.json` 的 `buildTag` 与 `checkedAt` 是否刷新、`sideStoreProcess`。`sideStoreProcess=false` 且 `checkedAt` 很旧 → 模块未加载（不是识别失败）；`sideStoreProcess=true` 但界面仍英文 → 看 `swiftUITextBridgeHit`、`source`、词典；最后才怀疑翻译逻辑。
 - 曾出现 Build 12 貌似失效，实为加载路径/时序问题。不要凭一次 `status.json` 下结论。
 
 ### 10.2 字体（UIKit）
 - 失败案例 v1.2.1：全局把含中文的 label 换成 `PingFangSC-Regular`，字号观感骤小 → 当场回退。结论：**只做定向字重调整，不做全局字体替换**。
-- 失败案例 v1.2.4：用 `[font isEqual:SCNMedium17Font()]` 判断是否已是 Medium，iOS 对同字号 Regular/Medium 判等 → 全部跳过，真机完全没变。必须比较 `UIFontWeightTrait`（容差 0.02），`scripts/check.py` 已固化。
-- 失败案例 v1.2.5 初稿：`maybeSettingsRow = !textCandidate && SCNIsBoldSystem17Font(font)`，以候选字母开头但不在三套集合里的设置行（`Change App Icon` / `Date` / `Send Feedback`）被漏改。**候选文本过滤与列表行识别必须正交**。
-- 不要用 `pointSize` 前置过滤挡住文本匹配；文本分支按 `font.pointSize` 生成目标字体。
-- 匹配用最终文案（译文 + 英文原文）；改词库译文时同步 `SCNAccountFieldTexts` / `SCNCreditsRoleTexts` / `SCNCreditsValueTexts`（注意「SideStore 团队」含半角空格）。
-- 性能：只有 17pt `boldSystem` 才遍历响应链；字体单例缓存；非候选文本只做数值 + trait 判断。
-- 真机验证唯一可靠指标：`uiFontMediumHits` / `uiFontRegularHits` > 0；为 0 即未改写，不要凭截图观感猜。
-- 观感提示：账户字段名与致谢左四原色 0.8 alpha，Medium 下仍比纯白列表行淡；改颜色要先征得用户同意。
+- 失败案例 v1.2.3 致谢三名称：用 `[font isEqual:regular]` 判等，iOS 对同字号 Regular / Semibold 判等 → 静默跳过。现用 `SCNFontMatches` 比较 `fontName`。
+- 失败案例 v1.2.4–v1.2.6：账户三项与致谢左四的 Medium 重排在真机两版都没肉眼变化，随后叠加的 weight trait 比较、候选白名单、富文本 `NSFontAttributeName` 覆写、`setFont:` 钩子、`viewDidAppear` / 全窗口补扫与 `diag.json` 不但未解决问题，还让 SideStore 进程明显卡顿。用户要求**全部删除**，只保留 v1.2.3 的字体范围。教训：**不要在没有设备端证据时连续加钩子和诊断层**；诊断本身必须轻量。
+- 性能约束：`SCNNormalizeLabelFontIfNeeded` 先看 17pt 粗体或致谢三名称，绝大多数标签仅几次比较即返回；不要对每个标签做进程检测、响应链遍历或字体描述符查询。
+- 原始 storyboard 事实：设置列表行 `boldSystem 17`（→ Medium）；致谢右三 `semibold 17`（→ Regular）；账户三项 / 致谢左四 `system 17`（不改）；账户与致谢左标签 0.8 alpha。
+- 不再存在 `uiFontMediumHits` / `uiFontRegularHits` 等计数；真机验证以 `fontName` / 截图为准。
 
 ### 10.3 SwiftUI 字体与文本
 - 只重绑定静态工厂：`Font.system(size:weight:design:)` 两个重载、`Font.headline`。`Font.weight(_:)` / `Font.bold()` / `Text.fontWeight(_:)` 带 `self`，ABI 风险高，已放弃。
@@ -179,9 +181,11 @@ LiveContainer 通过 `PassthroughWindow`（`UIWindowLevelAlert`）注入 `LC <ve
 - 不 hook CoreText / 排版 / 绘制；只在构造 Font 时做数值比较，不进入滚动热路径。
 
 ### 10.4 水印与 iOS 26 布局
-- 只隐藏 label 不够：LiveContainer 把水印放进 `UIWindowLevelAlert` 的透明 `PassthroughWindow`，窗口仍参与场景管理。必须 `window.hidden = YES`，且只在类名含 `PassthroughWindow` 时执行，绝不碰 SideStore 自己的窗口。
-- 隐藏时机要覆盖四处：label `setText:`、`awakeFromNib`、`didMoveToWindow`、视图树遍历（label 可能先入窗再设文本）。
-- 标题翻译必须在原 `viewWillAppear:` **之前**完成，否则 iOS 26 标题过渡 / 浮动标签栏会停在中间态。若 `lateNavTitleFixes` / `lateTabTitleFixes` 为 0 且仍错位 → 归因上游 `AltStore/TabBarController.swift` 的 title-mode 变通逻辑，不要自行改导航栏/标签栏布局。
+- 水印在 `PassthroughWindow`（`UIWindowLevelAlert`）里的 `UILabel` 中，文本形如 `LC …\niOS …`。
+- v1.2.3 只藏 label、v1.2.5 藏整窗，都没解决「进入时导航标题 / 标签下坠、点一下才回位」；用户要求尝试把水印文本替换为空白行（`@"\n"`），保持窗口与 label 帧不变。v1.2.7 采用该方案，**不要再 `label.hidden = YES` 或 `window.hidden = YES`**。
+- `SCNBlankOverlayText` 必须是 `@"\n"`（单换行），不要改成空字符串或删除视图，避免尺寸 / 布局抖动。
+- 标题翻译必须在原 `viewWillAppear:` **之前**完成，否则 iOS 26 标题过渡 / 浮动标签栏可能停在中间态。
+- 若改空白行后仍下坠：归因上游 `AltStore/TabBarController.swift` 的 title-mode 变通逻辑，不要自行 hook 导航栏 / 标签栏布局。
 
 ### 10.5 构建与发布坑
 - Actions artifact 下载（`archive_download_url`）会 302 到存储域，带 `Authorization` 头报 401 → 直接下 Release 资产。
@@ -190,15 +194,25 @@ LiveContainer 通过 `PassthroughWindow`（`UIWindowLevelAlert`）注入 `LC <ve
 - 改 `VERSION` 必须同步 README 徽章、README 目录表、AGENTS「最后更新」；`scripts/check.py` 会校验。
 - `Sources/SideStoreCN.mm` 磁盘 CRLF / git blob LF；其他源码与工作流 LF。
 - **Windows 无 clang，语法错误只能在 Actions 暴露**：v1.2.5 首次编译因 `case 0x8BB8: /* 许 */:` 注释后多写一个冒号失败（17 秒即报错）。改 `switch`/大括号后先人工数冒号与括号；`scripts/check.py` 已加「每个 case 标签恰有一个冒号」检查。
+- 每次发布必须改 `SCNBuildTag`（`scripts/check.py` 校验其等于 VERSION），否则无法从 `status.json` 判断真机跑的是哪次构建。
 - 系统任务通知不是用户确认；推送/编译只能由用户明确指令触发。
 
 ### 10.6 验证方法（真机反馈必须量化）
 - 截图可能是 HEIC（文件头 `ftypheic`）；`pip install pillow-heif` 后用 PIL 转 JPEG 查看。
 - 字重判断：3x 截图上取标签区域，中位数估背景，算竖笔画宽 / 字高 H；Regular ≈ 0.116–0.126，Medium ≈ 0.145–0.148。alpha 亮度差（0.8 vs 1.0）会被误认为字重差，先看 alpha 再下结论。
 - 上游事实优先查 `ref/ss_src/SideStore-develop` 与 `ref/LiveContainer-latest`；`AltStore/Settings/Settings.storyboard` 是字体/文案最终依据。
-- 用户反馈「没变化」时：先查诊断计数与 Console 日志，再查源码分支，最后才改代码；不要连续盲改多版。
+- 用户反馈「没变化」时：先确认手机上 `buildTag` 是否为新版，再查 `status.json` 关键布尔字段（`sideStoreProcess`、`versionOverlaySuppressed`、`swiftUITextBridgeHit` / `swiftUIFontBridgeHit`）与 Console 日志，最后才改代码；不要连续盲改多版。
+- v1.2.4→v1.2.6 连续多轮「字体没变、错位没变」并引入卡顿的教训：诊断机制必须轻量；先与用户确认需求是否值得保留，再决定加钩子；用户叫停的功能不得再引入。
 
 ### 10.7 每次改动的自检清单
+1. 本次改动是否在用户要求的范围内？用户叫停过的机制不要再加回来。
+2. 是否有快速返回，绝大多数常见标签 / 调用是否不进入昂贵分支？（性能）
+3. 是否依赖不可靠的等值判断？（`UIFont -isEqual:` 教训 → 用 `fontName`）
+4. 是否触碰热路径、布局或窗口层级？（不要新增强制 layout 或隐藏窗口）
+5. 是否有轻量日志 / 状态布尔能证明命中？
+6. `python scripts/check.py` 是否全过？是否为新不变量补了检查？
+7. 回滚方式是否明确（字体基线提交 `a2204bb` / v1.2.3）？
+
 1. 候选/快速过滤是否挡住其他分支？（v1.2.5 教训）
 2. 是否依赖不可靠的等值判断？（`UIFont -isEqual:` 教训）
 3. 是否触碰热路径、布局或外观？
