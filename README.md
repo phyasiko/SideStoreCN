@@ -57,8 +57,9 @@
 
 推送到 `main` 或手动触发 `workflow_dispatch` 后，GitHub Actions 自动执行 `scripts/build.sh`，产出 `arm64` / `iOS 15+` / ad-hoc 签名的 `SideStoreCN.dylib`，词库内嵌于 `__TEXT,__scn_json` 段。
 
-- **CI 校验**：架构、签名、`SHA256SUMS.txt` 自校验、导出符号（`SCNTranslateSwiftUIKey` / `SCNRegisterSwiftUICallback`）、内嵌词典解析（2,045 条）。
+- **CI 校验**：架构、签名、`SHA256SUMS.txt` 自校验、导出符号（`SCNTranslateSwiftUIKey` / `SCNRegisterSwiftUICallback` / `SCNTranslateSwiftUIText`）、内嵌词典解析（2,045 条）。
 - **Release 规则**：标签 `build-<run_number>`，标题 `SideStoreCN v<VERSION> (Build <run_number>)`；附件名固定为 `SideStoreCN.dylib` 与 `SHA256SUMS.txt`。
+- **Runner 策略**：单作业运行，默认 `macos-15-intel` 交叉编译固定输出 arm64（避开 arm64 池排队）；主标签拥堵时在 Actions 手动触发 `Run workflow` 改选 `macos-26-intel`。作业结束即运行收尾，不再因并行排队产生滞留的 `queued` 运行。
 
 本地编译（macOS + Xcode）：
 

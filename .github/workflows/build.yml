@@ -6,6 +6,15 @@ on:
       - '**.md'
       - '.gitignore'
   workflow_dispatch:
+    inputs:
+      runner:
+        description: 'macOS runner 标签（默认 macos-15-intel；主标签排队过久时可改选 macos-26-intel）'
+        required: false
+        default: macos-15-intel
+        type: choice
+        options:
+          - macos-15-intel
+          - macos-26-intel
 
 permissions:
   contents: write
@@ -18,52 +27,28 @@ concurrency:
 
 jobs:
   build:
-    name: build (${{ matrix.runner }})
-    # 同时向两个 Intel 标签排队（macos-15-intel / macos-26-intel）：先拿到 runner 的作业抢占构建槽位，
-    # 其余作业立即退出。两个标签与 macOS arm64 分属不同容量池，arm64 池饱和时 Intel 池通常仍可调度；
-    # 无论宿主架构如何，产物均由交叉编译固定输出 arm64。
-    strategy:
-      fail-fast: false
-      max-parallel: 2
-      matrix:
-        runner: [macos-15-intel, macos-26-intel]
-    runs-on: ${{ matrix.runner }}
+    name: build (${{ inputs.runner || 'macos-15-intel' }})
+    # 单作业顺序执行，固定使用 Intel runner 交叉编译为 arm64（Intel 池与 arm64 池容量相互独立）。
+    # 不再用“双标签并行 + 标签抢占构建槽位”：并行时未抢到 runner 的那一路会一直停留在 queued，
+    # 而 Actions 没有单作业取消接口，整个运行只能等它被调度后才能收尾（页面长期显示 queued）。
+    # 现在作业结束即运行结束；主标签拥堵时用 workflow_dispatch 手动改选 macos-26-intel 即可。
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 30
     steps:
-      - name: Claim build slot
-        id: claim
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          LOCK_REF="refs/tags/build-lock-${GITHUB_RUN_ID}"
-          if gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" \
-               -f ref="$LOCK_REF" -f sha="$GITHUB_SHA" >/dev/null 2>&1; then
-            echo "won=true" >> "$GITHUB_OUTPUT"
-            echo "${RUNNER_NAME} claimed ${LOCK_REF}"
-          else
-            echo "won=false" >> "$GITHUB_OUTPUT"
-            echo "another runner already claimed ${LOCK_REF}; nothing to do"
-          fi
-
       - name: Checkout
-        if: steps.claim.outputs.won == 'true'
         uses: actions/checkout@v7
         with:
           persist-credentials: false
 
       - name: Show Xcode
-        if: steps.claim.outputs.won == 'true'
         run: xcodebuild -version && xcrun --sdk iphoneos --show-sdk-path
 
       - name: Build dylib
-        if: steps.claim.outputs.won == 'true'
         run: |
           set -euo pipefail
           bash scripts/build.sh 2>&1 | tee build.log
 
       - name: Verify
-        if: steps.claim.outputs.won == 'true'
         run: |
           set -euo pipefail
           file dist/SideStoreCN.dylib
@@ -104,7 +89,6 @@ jobs:
           PY
 
       - name: Upload artifact
-        if: steps.claim.outputs.won == 'true'
         uses: actions/upload-artifact@v7
         with:
           name: SideStoreCN-dylib
@@ -114,7 +98,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload log
-        if: always() && steps.claim.outputs.won == 'true'
+        if: always()
         uses: actions/upload-artifact@v7
         with:
           name: build-log
@@ -123,7 +107,7 @@ jobs:
           retention-days: 7
 
       - name: Publish Release
-        if: success() && steps.claim.outputs.won == 'true' && github.ref == 'refs/heads/main'
+        if: success() && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RUN_NUM: ${{ github.run_number }}
@@ -155,10 +139,3 @@ jobs:
               --notes "$NOTES" \
               --target "$TARGET_SHA"
           fi
-
-      - name: Release build slot
-        if: always() && steps.claim.outputs.won == 'true'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/tags/build-lock-${GITHUB_RUN_ID}" >/dev/null 2>&1 || true
