@@ -1,7 +1,8 @@
-// Rebinds SwiftUI's text initializers only inside the bundled SideStore guest
-// executable (SideStoreApp.framework). LiveContainer preloads tweaks with
-// dlopen(), which does not apply a new static __interpose table to images that
-// are loaded later, so litehook rewrites the guest's symbol imports instead.
+// Rebinds SwiftUI's text initializers and font factories only inside the
+// bundled SideStore guest executable (SideStoreApp.framework). LiveContainer
+// preloads tweaks with dlopen(), which does not apply a new static __interpose
+// table to images that are loaded later, so litehook rewrites the guest's
+// symbol imports instead.
 #import <dlfcn.h>
 #import <mach-o/dyld.h>
 #import <string.h>
@@ -17,6 +18,17 @@ extern void SCNOriginalKeyLiteral(void)
     __asm__("_$s7SwiftUI18LocalizedStringKeyV13stringLiteralACSS_tcfC");
 extern void SCNOriginalKeyValue(void)
     __asm__("_$s7SwiftUI18LocalizedStringKeyVyACSScfC");
+
+// SwiftUI font factories (all imported by SideStoreApp.framework).
+extern void SCNSwiftFontSystem(void);
+extern void SCNSwiftFontSystemOptional(void);
+extern void SCNSwiftFontHeadline(void);
+extern void SCNOriginalFontSystem(void)
+    __asm__("_$s7SwiftUI4FontV6system4size6weight6designAC12CoreGraphics7CGFloatV_AC6WeightVAC6DesignOtFZ");
+extern void SCNOriginalFontSystemOptional(void)
+    __asm__("_$s7SwiftUI4FontV6system4size6weight6designAC12CoreGraphics7CGFloatV_AC6WeightVSgAC6DesignOSgtFZ");
+extern void SCNOriginalFontHeadline(void)
+    __asm__("_$s7SwiftUI4FontV8headlineACvgZ");
 
 static void SCNBindSwiftUIImports(const struct mach_header *header, intptr_t slide) {
     (void)slide;
@@ -38,6 +50,22 @@ static void SCNBindSwiftUIImports(const struct mach_header *header, intptr_t sli
     litehook_rebind_symbol((const mach_header_u *)header,
                            SCNOriginalKeyValue,
                            SCNSwiftUIKeyValue,
+                           NULL);
+
+    // SwiftUI font softening for settings pages. Rebinding happens once when
+    // the guest image is added; the wrappers run only when SwiftUI builds a
+    // Font value, never on the text-shaping or drawing hot path.
+    litehook_rebind_symbol((const mach_header_u *)header,
+                           SCNOriginalFontSystem,
+                           SCNSwiftFontSystem,
+                           NULL);
+    litehook_rebind_symbol((const mach_header_u *)header,
+                           SCNOriginalFontSystemOptional,
+                           SCNSwiftFontSystemOptional,
+                           NULL);
+    litehook_rebind_symbol((const mach_header_u *)header,
+                           SCNOriginalFontHeadline,
+                           SCNSwiftFontHeadline,
                            NULL);
 }
 

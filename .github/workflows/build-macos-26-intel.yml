@@ -1,38 +1,21 @@
-name: build
+name: build-macos-26-intel
 on:
-  push:
-    branches: [main]
-    paths-ignore:
-      - '**.md'
-      - '.gitignore'
   workflow_dispatch:
-    inputs:
-      runner:
-        description: 'macOS runner 标签（默认 macos-15-intel；主标签排队过久时可改选 macos-26-intel）'
-        required: false
-        default: macos-15-intel
-        type: choice
-        options:
-          - macos-15-intel
-          - macos-26-intel
 
 permissions:
   contents: write
 
-# 同一分支只保留一个在途构建：正在运行的任务不会被打断，重复触发只会替换排队中的那一个。
-# 注意：排队期间再次 dispatch 会取消上一个 pending 运行，等于重新排队；触发一次后请等待调度。
+# 同一分支只保留一个在途构建；重复触发会替换排队中的那一个，正在运行的任务不会被打断。
 concurrency:
-  group: build-${{ github.ref }}
+  group: build-macos-26-intel-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   build:
-    name: build (${{ inputs.runner || 'macos-15-intel' }})
-    # 单作业顺序执行，固定使用 Intel runner 交叉编译为 arm64（Intel 池与 arm64 池容量相互独立）。
-    # 不再用“双标签并行 + 标签抢占构建槽位”：并行时未抢到 runner 的那一路会一直停留在 queued，
-    # 而 Actions 没有单作业取消接口，整个运行只能等它被调度后才能收尾（页面长期显示 queued）。
-    # 现在作业结束即运行结束；主标签拥堵时用 workflow_dispatch 手动改选 macos-26-intel 即可。
-    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+    name: build (macos-26-intel)
+    # 本工作流固定使用 macos-26-intel 交叉编译为 arm64；另一台 Mac 对应 build-macos-15-intel.yml（默认随 main 推送自动触发）。
+    # 两个工作流文件按 runner 标签拆分，各自独立排队、独立发布，互不阻塞，切换只需触发对应文件，无需改文件。本文件仅支持手动触发。
+    runs-on: macos-26-intel
     timeout-minutes: 30
     steps:
       - name: Checkout
@@ -119,9 +102,9 @@ jobs:
             [0-9]*.[0-9]*.[0-9]*) ;;
             *) echo "Invalid VERSION: $VERSION" >&2; exit 1 ;;
           esac
-          TAG="build-${RUN_NUM}"
-          TITLE="SideStoreCN v${VERSION} (Build ${RUN_NUM})"
-          NOTES=$'版本 v'"${VERSION}"$' · Build '"${RUN_NUM}"$' · commit '"${TARGET_SHA:0:7}"$'\n'
+          TAG="build-26intel-${RUN_NUM}"
+          TITLE="SideStoreCN v${VERSION} (Build ${RUN_NUM} · macos-26-intel)"
+          NOTES=$'版本 v'"${VERSION}"$' · Build '"${RUN_NUM}"$' · runner macos-26-intel · commit '"${TARGET_SHA:0:7}"$'\n'
           NOTES+=$'arm64 / iOS 15+，内置 2045 条简体中文翻译。适配 LiveContainer 二合一：将固定文件名 SideStoreCN.dylib 放入 Documents/Tweaks/UIAddOns/ 后重启 LiveContainer；本版新增 SwiftUI 文本导入重绑定，修复设置二级页面未翻译。'
           RELEASE_DIR="${RUNNER_TEMP}/sidestorecn-release"
           mkdir -p "$RELEASE_DIR"
