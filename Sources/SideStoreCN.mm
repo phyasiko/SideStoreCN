@@ -22,14 +22,13 @@
 //      translated.
 //    - The external JSON dictionary is schema-validated; non-string entries
 //      from a hand-edited file can never reach the lookup table.
-//    - v1.2.7 rolled back the v1.2.4-v1.2.6 UIKit font re-weighting and
-//      diagnostic machinery (per-label text matching, attributed rewrites,
-//      setFont hook, viewDidAppear sweeps, diag.json) after on-device lag
-//      reports. Only the v1.2.3 typography scope remains: settings list rows
-//      -> Medium, credits values -> Regular, SwiftUI sub-page weights -> Medium.
-//    - The LiveContainer version watermark label is blanked (text replaced by
-//      a newline) instead of hiding the label or its overlay window, so the
-//      window hierarchy is never mutated while SideStore lays out its bars.
+//    - v1.2.8 is the v1.2.3 tree with three focused changes: credits values
+//      (right column) go to Medium instead of Regular; the LiveContainer
+//      version overlay is blanked with a single space (no label/window hide,
+//      so iOS 26 bar layout is untouched); the preload entry is re-armed after
+//      main.c consumes it so the built-in SideStore is injected on the first
+//      entry. Legacy SwiftUI callback shims were removed and the hot label path
+//      rejects non-targets before any process/font work.
 //
 
 #import <Foundation/Foundation.h>
@@ -58,16 +57,16 @@ static BOOL SCNSwiftUIBridgeHit = NO;
 static NSString *SCNSwiftUIBridgeFirstKey = nil;
 static BOOL SCNSwiftUIFontBridgeHit = NO;
 static BOOL SCNVersionOverlaySuppressed = NO;
+static NSString *SCNLaunchHome = nil;
 static NSUInteger SCNKeyCount = 0;
 static NSUInteger SCNMaxKeyLength = 0;
 static BOOL SCNExternalJSONFound = NO;
 
 static const NSUInteger SCNSwiftUITextBridgeVersion = 3;
-static const NSUInteger SCNSwiftUIFontBridgeVersion = 2;
+static const NSUInteger SCNSwiftUIFontBridgeVersion = 1;
 static const NSUInteger SCNMaxExternalJSONBytes = 8 * 1024 * 1024;
-/// Must match VERSION (checked by scripts/check.py); written to status.json so
-/// diagnostics always identify the exact dylib build that produced them.
-static const char SCNBuildTag[] = "1.2.7";
+/// Must match VERSION; written to status.json so diagnostics identify the build.
+static const char SCNBuildTag[] = "1.2.8";
 
 /// Per-thread recursion guards for the two localization layers.
 static thread_local int SCNBundleHookDepth = 0;
@@ -596,8 +595,7 @@ static void SCNLocalizeViewTree(UIView *view);
 
 /// LiveContainer itself injects this text into the built-in SideStore process
 /// through a transparent UIWindow: "LC <ver>, SS <ver>\niOS <ver> (<build>), <device>".
-/// It overlaps SideStore's navigation bar / floating tab bar, so its text is
-/// replaced with a blank line whenever it appears.
+/// It overlaps SideStore's custom tab bar, so its text is replaced with a space.
 static BOOL SCNIsLiveContainerVersionOverlayText(NSString *text) {
     if (![text isKindOfClass:[NSString class]] || text.length < 16) return NO;
     if (![text hasPrefix:@"LC "]) return NO;
@@ -607,24 +605,23 @@ static BOOL SCNIsLiveContainerVersionOverlayText(NSString *text) {
            [text rangeOfString:@", iOS "].location != NSNotFound;
 }
 
-/// The watermark label is blanked by writing a single newline instead of
-/// hiding the label or its alert-level PassthroughWindow. Hiding changed the
-/// window hierarchy while SideStore was laying out its iOS 26 bars, which left
-/// the navigation title / floating tab bar dropped until the next tap; blank
-/// text keeps every frame and window state untouched and simply draws nothing.
-static NSString *const SCNBlankOverlayText = @"\n";
+/// The watermark label is blanked with a single space instead of being
+/// hidden. Hiding the label (v1.2.3) or its alert-level window never fixed the
+/// iOS 26 bar drop and changed the window hierarchy mid-layout; a space keeps
+/// every frame and window state untouched while drawing nothing visible.
+static NSString *const SCNBlankOverlayText = @" ";
 
 static void SCNNoteVersionOverlaySuppressed(void) {
     if (SCNVersionOverlaySuppressed) return;
     SCNVersionOverlaySuppressed = YES;
-    NSLog(@"[SideStoreCN] Version overlay text replaced with a blank line");
+    NSLog(@"[SideStoreCN] Version overlay text replaced with a space");
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         SCNWriteStatusJSON(SCNOrigin, SCNKeyCount, SCNExternalJSONFound);
     });
 }
 
 /// Returns YES when `text` is the LiveContainer version watermark; the caller
-/// must then store SCNBlankOverlayText instead of the watermark.
+/// must store SCNBlankOverlayText instead of the watermark.
 static BOOL SCNShouldBlankVersionOverlayText(NSString *text) {
     if (!SCNEnabled || !SCNIsLiveContainerVersionOverlayText(text)) return NO;
     SCNNoteVersionOverlaySuppressed();
@@ -636,11 +633,10 @@ static NSAttributedString *SCNBlankOverlayAttributed(NSAttributedString *source)
     return [[NSAttributedString alloc] initWithString:SCNBlankOverlayText attributes:attrs];
 }
 
-/// SideStore's Settings.storyboard credits section shows semibold 17pt values
-/// (SideStore Team / Fabian (thdev) / Chris (LitRitt)) beside regular labels.
-/// Keep only these three values in Regular so the whole credits block shares
-/// one weight. The role labels on the left and the account fields are left
-/// untouched (the v1.2.4-v1.2.6 re-weighting was removed in v1.2.7).
+/// SideStore's credits values on the right (SideStore Team / Fabian (thdev) /
+/// Chris (LitRitt)) are semibold 17pt in Settings.storyboard. Only these three
+/// are re-weighted to 17pt Medium. The four left role labels and the account
+/// fields are deliberately left untouched.
 static NSSet<NSString *> *SCNCreditsValueTexts(void) {
     static NSSet<NSString *> *texts;
     static dispatch_once_t onceToken;
@@ -651,12 +647,11 @@ static NSSet<NSString *> *SCNCreditsValueTexts(void) {
     return texts;
 }
 
-/// Compares font identity by name. UIFont -isEqual: treats same-size system
-/// fonts of different weights (Regular/Medium/Semibold) as equal, which made
-/// the v1.2.3 credits rewrite a silent no-op.
+/// Compares font identity by name: UIFont -isEqual: treats same-size system
+/// fonts of different weights (Regular / Medium / Semibold) as equal.
 static BOOL SCNFontMatches(UIFont *font, UIFont *target) {
     if (font == nil || target == nil) return NO;
-    if (fabs(font.pointSize - target.pointSize) > 0.01) return NO;
+    if (font.pointSize < target.pointSize - 0.01 || font.pointSize > target.pointSize + 0.01) return NO;
     return [font.fontName isEqualToString:target.fontName];
 }
 
@@ -686,32 +681,62 @@ static BOOL SCNIsSettingsController(UIViewController *vc) {
     return [NSStringFromClass([vc class]) containsString:@"SettingsViewController"];
 }
 
-/// UIKit typography policy (deliberately narrow; runs on every label text
-/// write, so the cheap checks come first and the responder-chain walk happens
-/// only for 17pt bold list rows):
-///   - credits values (SideStore 团队 / Fabian (thdev) / Chris (LitRitt)) -> Regular
+/// True when the label already displays `target` (plain font or the font
+/// attribute of its attributed text).
+static BOOL SCNLabelMatchesFont(UILabel *label, UIFont *target) {
+    if (target == nil) return NO;
+    if (label.attributedText.length > 0) {
+        id attrFont = [label.attributedText attribute:NSFontAttributeName atIndex:0 effectiveRange:NULL];
+        if ([attrFont isKindOfClass:[UIFont class]]) return SCNFontMatches((UIFont *)attrFont, target);
+    }
+    return SCNFontMatches(label.font, target);
+}
+
+/// Applies a font to a label. Storyboard labels may carry attributed text, for
+/// which -[UILabel setFont:] has no visible effect; those get a full-range
+/// NSFontAttributeName rewrite through the original setter (no re-entry).
+static void SCNApplyLabelFont(UILabel *label, UIFont *font) {
+    if (label.attributedText.length > 0) {
+        NSMutableAttributedString *attr = [label.attributedText mutableCopy];
+        [attr addAttribute:NSFontAttributeName value:font range:NSMakeRange(0, attr.length)];
+        if (SCNOriginalLabelSetAttributedText != NULL) {
+            ((void (*)(id, SEL, NSAttributedString *))SCNOriginalLabelSetAttributedText)
+                (label, @selector(setAttributedText:), attr);
+        } else {
+            label.font = font;
+        }
+    } else {
+        label.font = font;
+    }
+}
+
+/// UIKit typography policy:
+///   - credits values (right column, three names) -> Medium at their own size
 ///   - top-level Settings list rows (boldSystem 17pt inside
 ///     SettingsViewController) -> Medium 17pt
-/// Everything else keeps SideStore's original font.
+/// Everything else keeps SideStore's original font. The candidate check comes
+/// before process detection or any responder-chain walk, so ordinary labels
+/// exit after one string-set lookup and two cheap font property reads.
 static void SCNNormalizeLabelFontIfNeeded(UILabel *label) {
     if (!SCNEnabled || label == nil) return;
     UIFont *font = label.font;
     if (font == nil) return;
 
     NSString *text = label.text;
+    if (text.length == 0) text = label.attributedText.string;
     BOOL creditsValue = text.length > 0 && [SCNCreditsValueTexts() containsObject:text];
     BOOL settingsRow = !creditsValue && SCNIsBoldSystem17Font(font);
     if (!creditsValue && !settingsRow) return;
     if (!SCNIsSideStoreProcess()) return;
 
     if (creditsValue) {
-        UIFont *regular = [UIFont systemFontOfSize:font.pointSize];
-        if (regular != nil && !SCNFontMatches(font, regular)) label.font = regular;
+        UIFont *medium = [UIFont systemFontOfSize:font.pointSize weight:UIFontWeightMedium];
+        if (medium != nil && !SCNLabelMatchesFont(label, medium)) SCNApplyLabelFont(label, medium);
         return;
     }
     if (SCNIsSettingsController(SCNOwningViewController(label))) {
         UIFont *medium = [UIFont systemFontOfSize:font.pointSize weight:UIFontWeightMedium];
-        if (medium != nil && !SCNFontMatches(font, medium)) label.font = medium;
+        if (medium != nil && !SCNLabelMatchesFont(label, medium)) SCNApplyLabelFont(label, medium);
     }
 }
 
@@ -754,14 +779,6 @@ static void SCNHookLabelSetAttributedText(UILabel *self, SEL _cmd, NSAttributedS
 static void SCNHookLabelAwake(UILabel *self, SEL _cmd) {
     ((void (*)(id, SEL))SCNOriginalLabelAwake)(self, _cmd);
     if (!SCNEnabled || !SCNBundleIsAllowed(nil)) return;
-    if (self.text.length > 0) {
-        if (SCNShouldBlankVersionOverlayText(self.text)) {
-            self.text = SCNBlankOverlayText;
-            return;
-        }
-        NSString *t = SCNTranslate(self.text);
-        if (t != self.text && ![t isEqualToString:self.text]) self.text = t;
-    }
     if (self.attributedText.length > 0) {
         if (SCNShouldBlankVersionOverlayText(self.attributedText.string)) {
             self.attributedText = SCNBlankOverlayAttributed(self.attributedText);
@@ -769,6 +786,13 @@ static void SCNHookLabelAwake(UILabel *self, SEL _cmd) {
         }
         NSAttributedString *t = SCNTranslatedAttributed(self.attributedText);
         if (![t isEqualToAttributedString:self.attributedText]) self.attributedText = t;
+    } else if (self.text.length > 0) {
+        if (SCNShouldBlankVersionOverlayText(self.text)) {
+            self.text = SCNBlankOverlayText;
+            return;
+        }
+        NSString *t = SCNTranslate(self.text);
+        if (t != self.text && ![t isEqualToString:self.text]) self.text = t;
     }
     SCNNormalizeLabelFontIfNeeded(self);
 }
@@ -833,19 +857,24 @@ static void SCNLocalizeViewTree(UIView *view) {
     if (view == nil) return;
     if ([view isKindOfClass:[UILabel class]]) {
         UILabel *lbl = (UILabel *)view;
-        NSString *lblText = lbl.attributedText.length > 0 ? lbl.attributedText.string : lbl.text;
-        if (SCNShouldBlankVersionOverlayText(lblText)) {
-            if (SCNOriginalLabelSetText != NULL) {
-                ((void (*)(id, SEL, NSString *))SCNOriginalLabelSetText)(lbl, @selector(setText:), SCNBlankOverlayText);
-            }
-            return;
-        }
-        // Attributed labels are translated through attributes; assigning -text
-        // would discard their colour and font attributes.
         if (lbl.attributedText.length > 0) {
+            if (SCNShouldBlankVersionOverlayText(lbl.attributedText.string)) {
+                if (SCNOriginalLabelSetAttributedText != NULL) {
+                    ((void (*)(id, SEL, NSAttributedString *))SCNOriginalLabelSetAttributedText)
+                        (lbl, @selector(setAttributedText:), SCNBlankOverlayAttributed(lbl.attributedText));
+                }
+                return;
+            }
             NSAttributedString *t = SCNTranslatedAttributed(lbl.attributedText);
             if (![t isEqualToAttributedString:lbl.attributedText]) lbl.attributedText = t;
         } else if (lbl.text.length > 0) {
+            if (SCNShouldBlankVersionOverlayText(lbl.text)) {
+                if (SCNOriginalLabelSetText != NULL) {
+                    ((void (*)(id, SEL, NSString *))SCNOriginalLabelSetText)
+                        (lbl, @selector(setText:), SCNBlankOverlayText);
+                }
+                return;
+            }
             NSString *t = SCNTranslate(lbl.text);
             if (t != lbl.text && ![t isEqualToString:lbl.text]) lbl.text = t;
         }
@@ -891,10 +920,10 @@ static void SCNLocalizeViewTree(UIView *view) {
 }
 
 static void SCNHookViewWillAppear(UIViewController *self, SEL _cmd, BOOL animated) {
-    // Translate late navigation / tab titles before the controller's own
-    // viewWillAppear so SideStore's iOS 26 title-mode and floating-tab-bar
-    // layout passes see the final text on their first pass.
-    if (SCNEnabled && SCNBundleIsAllowed(nil)) {
+    BOOL allowed = SCNEnabled && SCNBundleIsAllowed(nil);
+    if (allowed) {
+        // Translate titles before the controller's own viewWillAppear so the
+        // navigation bar / tab bar layout pass sees the final text.
         NSString *navTitle = self.navigationItem.title;
         if (navTitle.length > 0) {
             NSString *t = SCNTranslate(navTitle);
@@ -907,7 +936,7 @@ static void SCNHookViewWillAppear(UIViewController *self, SEL _cmd, BOOL animate
         }
     }
     ((void (*)(id, SEL, BOOL))SCNOriginalViewWillAppear)(self, _cmd, animated);
-    if (!SCNEnabled || !self.isViewLoaded || !SCNBundleIsAllowed(nil)) return;
+    if (!allowed || !self.isViewLoaded) return;
     SCNLocalizeViewTree(self.view);
 }
 
@@ -915,8 +944,7 @@ static void SCNHookViewWillAppear(UIViewController *self, SEL _cmd, BOOL animate
 
 /// Absolute path of this dylib as loaded by the process. LiveContainer's
 /// main.c feeds every line of Library/preloadLibraries.txt straight to
-/// dlopen(), so the entry must be an absolute path; a bare file name would not
-/// resolve against the current working directory.
+/// dlopen(), so entries must be absolute paths.
 static NSString *SCNSelfImagePath(void) {
     static dispatch_once_t onceToken;
     static NSString *path = nil;
@@ -929,6 +957,18 @@ static NSString *SCNSelfImagePath(void) {
     return path;
 }
 
+/// HOME captured when this image is loaded. main.c looks for
+/// $HOME/Library/preloadLibraries.txt before LiveContainerMain runs and
+/// removes it afterwards; later LiveContainer rewrites HOME/LC_HOME_PATH to
+/// the guest container, so the original value must be kept for re-arming.
+static NSString *SCNLaunchHomePath(void) {
+    if (SCNLaunchHome == nil) {
+        const char *home = getenv("HOME");
+        SCNLaunchHome = (home != NULL && home[0] != '\0') ? @(home) : (NSHomeDirectory() ?: @"");
+    }
+    return SCNLaunchHome;
+}
+
 /// True when this process was started by main.c's preload loop: at that point
 /// neither LC_HOME_PATH (set in LiveContainerMain) nor LC_TWEAKS_FOLDER_ROOT
 /// (set by LCBootstrap before TweakLoader) exists yet, while the combined app's
@@ -938,23 +978,12 @@ static BOOL SCNDetectPreloadedBeforeLC(void) {
     return SCNDetectBuiltinSideStore();
 }
 
-/// LiveContainer's main.c reads $HOME/Library/preloadLibraries.txt before
-/// LiveContainerMain(), dlopen()s every listed path and deletes the file.
-/// The built-in SideStore guest is started by relaunching LiveContainer, so
-/// queueing this dylib's absolute path here injects it into the SideStore
-/// process before LCBootstrap. This bypasses TweakLoader, whose constructor
-/// returns early ("Skip loading tweaks") whenever the guest's LCAppInfo.plist
-/// sets dontInjectTweakLoader — which the combined app's bundled
-/// SideStoreApp.framework/LCAppInfo.plist always does.
-///
-/// Only the LiveContainer host process (LC_HOME_PATH present) seeds the list;
-/// the preloaded guest pass and standalone SideStore injections do not.
-static void SCNEnsurePreloadInLiveContainer(void) {
+/// Adds this dylib's absolute path to `<home>/Library/preloadLibraries.txt`
+/// unless it is already listed. Only the built-in SideStore context uses it.
+static void SCNWritePreloadEntry(NSString *home) {
     NSString *selfPath = SCNSelfImagePath();
-    if (selfPath.length == 0) return;
+    if (selfPath.length == 0 || home.length == 0) return;
 
-    NSString *home = SCNContainerHome();
-    if (home.length == 0) return;
     NSString *libDir = [home stringByAppendingPathComponent:@"Library"];
     NSFileManager *fm = [NSFileManager defaultManager];
     if (![fm fileExistsAtPath:libDir]) {
@@ -964,9 +993,7 @@ static void SCNEnsurePreloadInLiveContainer(void) {
     NSString *preloadFile = [libDir stringByAppendingPathComponent:@"preloadLibraries.txt"];
     NSString *existing = [NSString stringWithContentsOfFile:preloadFile encoding:NSUTF8StringEncoding error:nil] ?: @"";
     for (NSString *line in [existing componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]]) {
-        if ([line isEqualToString:selfPath]) {
-            return;
-        }
+        if ([line isEqualToString:selfPath]) return;
     }
 
     NSMutableString *updated = [existing mutableCopy];
@@ -979,6 +1006,34 @@ static void SCNEnsurePreloadInLiveContainer(void) {
     }
 }
 
+/// Host-side seeding (LC_HOME_PATH present): queue immediately so the next
+/// classic relaunch preloads this dylib.
+static void SCNEnsurePreloadInLiveContainer(void) {
+    // main.c always reads $HOME/Library/preloadLibraries.txt from the launch
+    // HOME, so use the captured value rather than the later LC_HOME_PATH.
+    SCNWritePreloadEntry(SCNLaunchHomePath());
+}
+
+/// Re-arms the preload entry once main.c has finished and removed the file.
+/// When this dylib is started from preloadLibraries.txt its constructor runs
+/// inside main.c's dlopen loop, so a synchronous write would be deleted right
+/// after; dispatching to the main queue lets main.c finish first, then writes
+/// the entry for the next launch. This keeps the module queued for every
+/// subsequent launch (host or built-in SideStore), so the first entry into the
+/// built-in SideStore is localized instead of needing a second entry.
+static void SCNSchedulePreloadRearm(void) {
+    if (!SCNBuiltinSideStoreContext) return;
+    NSString *launchHome = SCNLaunchHomePath();
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (SCNEnabled && SCNBuiltinSideStoreContext) {
+            SCNWritePreloadEntry(launchHome);
+        }
+    });
+}
+
+/// LiveContainer's classic launch path restarts itself; make sure the preload
+/// entry exists right before that happens (covers first launch and any
+/// external removal of the file).
 static BOOL SCNHookClassicLaunch(id self, SEL _cmd, NSUInteger classicMode) {
     SCNEnsurePreloadInLiveContainer();
     if (SCNOriginalClassicLaunch != NULL) {
@@ -991,6 +1046,8 @@ static BOOL SCNHookClassicLaunch(id self, SEL _cmd, NSUInteger classicMode) {
 
 __attribute__((constructor))
 static void SCNBootstrap(void) {
+    // Capture the launch HOME before LiveContainer rewrites it for a guest.
+    SCNLaunchHomePath();
     if (SCNDetectPreloadedBeforeLC()) {
         SCNPreloadedBeforeLC = YES;
     }
@@ -1040,6 +1097,8 @@ static void SCNBootstrap(void) {
         // the built-in SideStore starts with this dylib preloaded.
         SCNEnsurePreloadInLiveContainer();
     }
+    // Keep the preload entry alive across launches (see SCNSchedulePreloadRearm).
+    SCNSchedulePreloadRearm();
 
     NSLog(@"[SideStoreCN] Hooks armed (build=%s); preloaded=%d builtinSideStore=%d",
           SCNBuildTag, SCNPreloadedBeforeLC, SCNBuiltinSideStoreContext);
