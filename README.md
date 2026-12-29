@@ -6,7 +6,7 @@
 
 [![iOS](https://img.shields.io/badge/iOS-15%2B-000000?style=flat-square&logo=apple&logoColor=white)](https://github.com/phyasiko/SideStoreCN)
 [![Arch](https://img.shields.io/badge/Arch-arm64-2f81f7?style=flat-square)](https://github.com/phyasiko/SideStoreCN)
-[![Version](https://img.shields.io/badge/version-1.2.4-2ea44f?style=flat-square)](https://github.com/phyasiko/SideStoreCN/releases)
+[![Version](https://img.shields.io/badge/version-1.2.5-2ea44f?style=flat-square)](https://github.com/phyasiko/SideStoreCN/releases)
 [![Entries](https://img.shields.io/badge/%E8%AF%8D%E5%BA%93-2%2C045%20%E6%9D%A1-8957e5?style=flat-square)](https://github.com/phyasiko/SideStoreCN)
 [![LiveContainer](https://img.shields.io/badge/LiveContainer-3.8.18%2B-1f883d?style=flat-square)](https://github.com/phyasiko/SideStoreCN)
 
@@ -22,10 +22,10 @@
 | **多层覆盖** | `NSBundle` 与 `CFBundleCopyLocalizedString` 双层本地化钩子，叠加 UILabel / UIButton / UIAlertController / 输入框与搜索栏占位符 / 富文本 / 分段控件 / Storyboard 等 UIKit 钩子；并对内置 `SideStoreApp.framework` 做 SwiftUI 导入重绑定（`Text`、`LocalizedStringKey`），覆盖设置二级等 SwiftUI 页面。 |
 | **适配二合一加载链** | 通过 `UIAddOns` 宿主加载 + `Library/preloadLibraries.txt` 预加载注入内置 SideStore 进程，绕过内置包 `LCAppInfo.plist` 中 `dontInjectTweakLoader=true` 造成的 `TweakLoader` 跳过；兼容 `LC_HOME_PATH` 容器路径。 |
 | **作用域精准** | 仅翻译 SideStore 相关 Bundle，不改写 LiveContainer 自身界面；继承方法先 `class_addMethod` 建立子类覆写，不修改基类 Method。 |
-| **设置页字体微调** | 仅作用于 SideStore 设置页 17pt 标签：设置列表行（`SettingsViewController` 内原 `boldSystem 17pt`）、账户区字段名（名称 / 电子邮箱 / 类型）与致谢区左侧角色标签（开发者 / 界面设计器 / 资源设计器 / 许可证）统一为 17pt `UIFontWeightMedium`；致谢区右侧名称（SideStore 团队 / Fabian (thdev) / Chris (LitRitt)）为 17pt 常规体；其余界面字体保持 SideStore 原样。 |
+| **设置页字体微调** | 仅作用于 SideStore 设置页标签：设置列表行（`SettingsViewController` 内原 `boldSystem 17pt`）、账户区字段名（名称 / 电子邮箱 / 类型）与致谢区左侧角色标签（开发者 / 界面设计器 / 资源设计器 / 许可证）统一为 `UIFontWeightMedium`；致谢区右侧名称（SideStore 团队 / Fabian (thdev) / Chris (LitRitt)）为常规体。按标签实际字号生成目标字体，并以字体描述符的 weight trait 判断是否已生效（`UIFont -isEqual:` 会把 Regular 与 Medium 判为相等，v1.2.4 因此漏改）；其余界面字体保持 SideStore 原样。 |
 | **SwiftUI 子页字重对齐** | 只重绑定 `SideStoreApp.framework` 导入的 SwiftUI 字体工厂符号（`Font.system` 两个重载与 `Font.headline`），把 15–18pt 的 semibold/bold 映射为 medium、`headline` 映射为 17pt medium，使二级及更深层 SwiftUI 设置页与顶层列表字重一致。仅在构建视图字体时执行，不介入 CoreText 排版或逐帧绘制，无热路径开销。 |
-| **隐藏版本水印** | 隐藏 LiveContainer 注入到内置 SideStore 的 `LC …, SS … / iOS …, 机型` 版本信息标签，避免其与底部自定义标签栏重叠。 |
-| **轻量高效** | 查表按最大键长截断并对已汉化 CJK 文案直接跳过哈希，主 Bundle 与 dyld 镜像按需缓存，`CFBundle` 侧使用 C 缓冲；字体规范化先做 17pt 快速过滤，目标字体单例缓存，仅设置列表行需要沿响应链定位控制器；SwiftUI 重绑定只在镜像加载时执行一次，字体包装仅做数值比较，不挂载 CoreText/渲染层热路径。 |
+| **隐藏版本水印** | 隐藏 LiveContainer 注入到内置 SideStore 的 `LC …, SS … / iOS …, 机型` 版本信息标签，并在标签挂载后隐藏其所属的透明 `PassthroughWindow`（仅匹配该窗口类，不触碰 SideStore 自身窗口），避免该 Alert 级叠加窗口干扰 iOS 26 导航栏/浮动标签栏布局。 |
+| **轻量高效** | 查表按最大键长截断并对已汉化 CJK 文案直接跳过哈希，主 Bundle 与 dyld 镜像按需缓存，`CFBundle` 侧使用 C 缓冲；字体规范化先做长度+首字符过滤，目标字体单例缓存（17pt），仅设置列表行需要沿响应链定位控制器；SwiftUI 重绑定只在镜像加载时执行一次，字体包装仅做数值比较，不挂载 CoreText/渲染层热路径。 |
 | **可诊断、可热更新** | 运行状态写入 `status.json`；放置外部 `zh-Hans.json` 即可增改词条，无需重新编译。 |
 
 ## 安装
@@ -48,7 +48,7 @@
 <details>
 <summary>状态文件、热更新与日志</summary>
 
-- **运行状态**：`<LC_HOME_PATH>/Documents/SideStoreCN/status.json`，包含 `status`、`source`（`embedded` / `external`）、`translationCount`、`maxKeyLength`、`preloadedBeforeLC`（是否以预加载方式进入本次进程）、`classicLaunchHookInstalled`（经典模式启动钩子是否安装）、`sideStoreProcess`（当前进程是否已识别为 SideStore）、`swiftUITextBridgeVersion`（SwiftUI 文本桥接版本）、`swiftUITextBridgeHit` 与 `swiftUITextBridgeFirstKey`（文本桥接是否命中及首个命中键）、`swiftUIFontBridgeVersion` 与 `swiftUIFontBridgeHit`（SwiftUI 字重桥接版本及是否实际改写过字重）等字段；进入内置 SideStore 后会自动刷新一次。
+- **运行状态**：`<LC_HOME_PATH>/Documents/SideStoreCN/status.json`，包含 `status`、`source`（`embedded` / `external`）、`translationCount`、`maxKeyLength`、`preloadedBeforeLC`（是否以预加载方式进入本次进程）、`classicLaunchHookInstalled`（经典模式启动钩子是否安装）、`sideStoreProcess`（当前进程是否已识别为 SideStore）、`sideStoreDetectedAt`（首次识别为 SideStore 的时间戳，用于区分「模块未加载」与「加载后未识别」）、`swiftUITextBridgeVersion`（SwiftUI 文本桥接版本）、`swiftUITextBridgeHit` 与 `swiftUITextBridgeFirstKey`（文本桥接是否命中及首个命中键）、`swiftUIFontBridgeVersion` 与 `swiftUIFontBridgeHit`（SwiftUI 字重桥接版本及是否实际改写过字重）、`uiFontPolicyVersion`（UIKit 字体策略版本，当前 4）、`uiFontMediumHits` / `uiFontRegularHits`（UIKit 字重实际改写次数）、`lateNavTitleFixes` / `lateTabTitleFixes`（在 `viewWillAppear` 才补译的导航/标签标题次数，用于判断标题是否参与启动过渡布局）等字段；进入内置 SideStore 后会自动刷新一次，字体命中与补译计数变化后约 0.5 秒防抖刷新。
   - `status.json` 不存在：模块未进入任何进程，检查是否放在 `Documents/Tweaks/UIAddOns/`、插件开关是否开启。
   - 存在但 `sideStoreProcess=false`：模块只加载进了 LiveContainer 宿主进程，进入 SideStore 时预加载未触发，检查 `preloadedBeforeLC`。
 - **热更新词库**：将 `Resources/zh-Hans.json` 复制到 `<LC_HOME_PATH>/Documents/SideStoreCN/zh-Hans.json`，修改后重启 SideStore 生效。外部文件逐条校验（仅接受非空字符串，最大 8 MB），无效时自动回退内嵌词库。
@@ -90,13 +90,13 @@ bash scripts/build.sh
 | `scripts/check.py` | 跨平台静态自检（无需 Xcode），CI 在编译前执行 |
 | `AGENTS.md` | 面向接续 AI / 维护者的项目上下文、规范与交接提示词 |
 | `third_party/litehook` | MIT 许可的符号重绑定库（隐藏符号，避免与 LiveContainer 冲突） |
-| `VERSION` | 发布版本号（`1.2.4`） |
+| `VERSION` | 发布版本号（`1.2.5`） |
 
 ## 已知限制
 
 - 词条按整串精确匹配；运行期拼接且结果不在词库中的文案不会被翻译。
 - SwiftUI 字符串插值（`Text("... \(value)")`）使用独立的 `LocalizedStringKey` 插值初始化器，当前未重绑定，可能仍显示英文。
-- 字体调整：UIKit 部分仅处理 17pt 标签——设置列表行（`SettingsViewController` 内原 `boldSystem`）、账户区字段名与致谢区左侧角色标签改为 17pt Medium，致谢区右侧三个名称改为 17pt Regular；SwiftUI 部分仅把通过 `Font.system` 请求的 15–18pt semibold/bold 映射为 medium，并将 `Font.headline` 映射为 17pt medium；其他字号、其他文本样式（如 `title2`、`largeTitle`、`caption`）与 SideStore 其他页面保持原样。
+- 字体调整：UIKit 部分——设置列表行（`SettingsViewController` 内原 `boldSystem 17pt`）、账户区字段名与致谢区左侧角色标签改为对应字号的 Medium，致谢区右侧三个名称改为对应字号的 Regular（按文案精确匹配，其他页面若出现同名 17pt 标签也会一致）；其中账户字段名与致谢左侧标签原为 0.8 alpha 白色，字重与列表行一致但亮度仍为次级样式。SwiftUI 部分仅把通过 `Font.system` 请求的 15–18pt semibold/bold 映射为 medium，并将 `Font.headline` 映射为 17pt medium；其他字号、其他文本样式（如 `title2`、`largeTitle`、`caption`）与 SideStore 其他页面保持原样。
 - 产物为 ad-hoc 签名，真机需依赖 LiveContainer 的签名流程；效果以 `status.json` 与控制台日志为准。
 - 仅对以 `SideStore` 命名的 SideStore 进程生效；独立安装的 SideStore（非 LiveContainer 内置）需通过签名注入使用。
 

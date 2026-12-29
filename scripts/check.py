@@ -73,9 +73,31 @@ for fn in ["SCNTranslateSwiftUIText", "SCNNotifySwiftUIFontBridge"]:
 
 # Typography policy markers (account labels / credits rows / cached 17pt fonts).
 for marker in ["SCNAccountFieldTexts", "SCNCreditsRoleTexts", "SCNCreditsValueTexts",
-               "SCNMedium17Font", "SCNRegular17Font"]:
+               "SCNMediumFontForSize", "SCNRegularFontForSize", "SCNFontMatchesTarget",
+               "SCNHideOverlayWindowForLabel"]:
     check("font policy: " + marker, marker in mm)
 check("font bridge version field", "swiftUIFontBridgeVersion" in mm and "swiftUIFontBridgeVersion" in readme)
+# Weight comparison must not rely on UIFont -isEqual: (Regular == Medium there).
+check("font weight uses descriptor trait", "UIFontWeightTrait" in mm and "SCNFontMatchesTarget" in mm)
+# Candidate-text filtering must not gate settings-row detection (v1.2.5 first
+# draft skipped rows such as "Change App Icon" / "Date" / "Send Feedback").
+check("candidate filter decoupled from settings-row detection",
+      "BOOL maybeSettingsRow = SCNIsBoldSystem17Font(font);" in mm and
+      "!textCandidate && SCNIsBoldSystem17Font" not in mm)
+# Titles must be translated before the original viewWillAppear: (iOS 26 bar layout).
+m = re.search(r"static void SCNHookViewWillAppear\(.*?^\}", mm, re.S | re.M)
+seg = m.group(0) if m else ""
+check("viewWillAppear translates titles before original",
+      0 <= seg.find("navTitle") < seg.find("SCNOriginalViewWillAppear"))
+# Version watermark: only label is not enough, its alert-level window must be hidden.
+check("overlay window hiding is class-guarded",
+      "SCNHideOverlayWindowForLabel" in mm and "PassthroughWindow" in mm)
+agents = read("AGENTS.md")
+check("AGENTS.md mentions current version", ("v%s" % version) in agents)
+check("AGENTS.md last-updated matches VERSION", ("最后更新：v%s" % version) in agents)
+for field in ["uiFontPolicyVersion", "uiFontMediumHits", "uiFontRegularHits",
+              "lateNavTitleFixes", "lateTabTitleFixes", "sideStoreDetectedAt"]:
+    check("status field: " + field, field in mm and field in readme)
 
 # Removed legacy callback API must stay gone.
 for name in ["SCNRegisterSwiftUICallback", "SCNTranslateSwiftUIKey", "SCNSwiftUIBridgeCallback"]:
