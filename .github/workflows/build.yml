@@ -10,31 +10,60 @@ on:
 permissions:
   contents: write
 
-# 同一分支只保留一个在途构建；不取消正在进行的构建，避免 Release 发布中途被打断
+# 同一分支只保留一个在途构建：正在运行的任务不会被打断，重复触发只会替换排队中的那一个。
+# 注意：排队期间再次 dispatch 会取消上一个 pending 运行，等于重新排队；触发一次后请等待调度。
 concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   build:
-    # 使用 Intel 标准 runner 规避 macOS arm64 容量排队；交叉编译仍产出 arm64 产物
-    runs-on: macos-15-intel
+    name: build (${{ matrix.runner }})
+    # 同时向两个 Intel 标签排队（macos-15-intel / macos-26-intel）：先拿到 runner 的作业抢占构建槽位，
+    # 其余作业立即退出。两个标签与 macOS arm64 分属不同容量池，arm64 池饱和时 Intel 池通常仍可调度；
+    # 无论宿主架构如何，产物均由交叉编译固定输出 arm64。
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        runner: [macos-15-intel, macos-26-intel]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
+      - name: Claim build slot
+        id: claim
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          LOCK_REF="refs/tags/build-lock-${GITHUB_RUN_ID}"
+          if gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" \
+               -f ref="$LOCK_REF" -f sha="$GITHUB_SHA" >/dev/null 2>&1; then
+            echo "won=true" >> "$GITHUB_OUTPUT"
+            echo "${RUNNER_NAME} claimed ${LOCK_REF}"
+          else
+            echo "won=false" >> "$GITHUB_OUTPUT"
+            echo "another runner already claimed ${LOCK_REF}; nothing to do"
+          fi
+
       - name: Checkout
+        if: steps.claim.outputs.won == 'true'
         uses: actions/checkout@v7
         with:
           persist-credentials: false
 
       - name: Show Xcode
+        if: steps.claim.outputs.won == 'true'
         run: xcodebuild -version && xcrun --sdk iphoneos --show-sdk-path
 
       - name: Build dylib
+        if: steps.claim.outputs.won == 'true'
         run: |
           set -euo pipefail
           bash scripts/build.sh 2>&1 | tee build.log
 
       - name: Verify
+        if: steps.claim.outputs.won == 'true'
         run: |
           set -euo pipefail
           file dist/SideStoreCN.dylib
@@ -74,6 +103,7 @@ jobs:
           PY
 
       - name: Upload artifact
+        if: steps.claim.outputs.won == 'true'
         uses: actions/upload-artifact@v7
         with:
           name: SideStoreCN-dylib
@@ -83,7 +113,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload log
-        if: always()
+        if: always() && steps.claim.outputs.won == 'true'
         uses: actions/upload-artifact@v7
         with:
           name: build-log
@@ -92,7 +122,7 @@ jobs:
           retention-days: 7
 
       - name: Publish Release
-        if: success() && github.ref == 'refs/heads/main'
+        if: success() && steps.claim.outputs.won == 'true' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RUN_NUM: ${{ github.run_number }}
@@ -108,7 +138,7 @@ jobs:
           TITLE="SideStoreCN v${VERSION} (Build ${RUN_NUM})"
           NOTES=$'版本 v'"${VERSION}"$' · Build '"${RUN_NUM}"$' · commit '"${TARGET_SHA:0:7}"$'\n'
           NOTES+=$'arm64 / iOS 15+，内置 2045 条简体中文翻译。适配 LiveContainer 二合一：将固定文件名 SideStoreCN.dylib 放入 Documents/Tweaks/UIAddOns/ 后重启 LiveContainer。'
-          RELEASE_DIR="${RUNNER_TEMP}/sidestoretranslator-release"
+          RELEASE_DIR="${RUNNER_TEMP}/sidestorecn-release"
           mkdir -p "$RELEASE_DIR"
           cp dist/SideStoreCN.dylib "$RELEASE_DIR/SideStoreCN.dylib"
           cp dist/SHA256SUMS.txt "$RELEASE_DIR/SHA256SUMS.txt"
@@ -124,3 +154,10 @@ jobs:
               --notes "$NOTES" \
               --target "$TARGET_SHA"
           fi
+
+      - name: Release build slot
+        if: always() && steps.claim.outputs.won == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/tags/build-lock-${GITHUB_RUN_ID}" >/dev/null 2>&1 || true
