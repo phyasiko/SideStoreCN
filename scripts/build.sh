@@ -20,7 +20,7 @@ DIST_DYLIB="$DIST_DIR/${NAME}.dylib"
 rm -rf "$BUILD_DIR"
 mkdir -p "$BUILD_DIR" "$DIST_DIR"
 
-echo "[1/3] Compiling SideStoreCN.mm..."
+echo "[1/3] Compiling Objective-C++, SwiftUI bridge, and litehook..."
 xcrun -sdk iphoneos clang++ \
   -arch arm64 \
   -isysroot "$SDK_PATH" \
@@ -35,18 +35,54 @@ xcrun -sdk iphoneos clang++ \
   -c Sources/SideStoreCN.mm \
   -o "$BUILD_DIR/SideStoreCN.o"
 
-echo "[2/3] Linking ${NAME}.dylib with embedded zh-Hans.min.json..."
-xcrun -sdk iphoneos clang++ \
+xcrun -sdk iphoneos clang \
   -arch arm64 \
   -isysroot "$SDK_PATH" \
   -miphoneos-version-min=15.0 \
-  -dynamiclib \
-  -install_name "@rpath/${NAME}.dylib" \
-  -Wl,-sectcreate,__TEXT,__scn_json,Resources/zh-Hans.min.json \
+  -fobjc-arc \
+  -fblocks \
+  -O2 \
+  -Wall \
+  -Wno-unused-parameter \
+  -I third_party/litehook/src \
+  -c Sources/SwiftUIImports.m \
+  -o "$BUILD_DIR/SwiftUIImports.o"
+
+xcrun -sdk iphoneos clang \
+  -arch arm64 \
+  -isysroot "$SDK_PATH" \
+  -miphoneos-version-min=15.0 \
+  -fblocks \
+  -fvisibility=hidden \
+  -I third_party/litehook/external/include \
+  -c third_party/litehook/src/litehook.c \
+  -o "$BUILD_DIR/STLitehook.o"
+
+xcrun --sdk iphoneos swiftc \
+  -target arm64-apple-ios15.0 \
+  -sdk "$SDK_PATH" \
+  -O \
+  -parse-as-library \
+  -import-objc-header Sources/SCNSwiftUIBridge.h \
+  -emit-object Sources/SwiftUITextBridge.swift \
+  -o "$BUILD_DIR/SwiftUITextBridge.o"
+
+echo "[2/3] Linking ${NAME}.dylib with embedded zh-Hans.min.json..."
+xcrun --sdk iphoneos swiftc \
+  -target arm64-apple-ios15.0 \
+  -sdk "$SDK_PATH" \
+  -emit-library \
+  -Xlinker -install_name -Xlinker "@rpath/${NAME}.dylib" \
+  -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __scn_json -Xlinker "Resources/zh-Hans.min.json" \
+  -Xlinker -lc++ \
   -framework Foundation \
   -framework UIKit \
   -framework CoreFoundation \
+  -framework SwiftUI \
   "$BUILD_DIR/SideStoreCN.o" \
+  "$BUILD_DIR/SwiftUIImports.o" \
+  "$BUILD_DIR/STLitehook.o" \
+  "$BUILD_DIR/SwiftUITextBridge.o" \
   -o "$OUT_DYLIB"
 
 echo "[3/3] Signing and verifying..."
@@ -93,6 +129,7 @@ PY
 SYMS="$(nm -gU "$OUT_DYLIB")"
 printf '%s\n' "$SYMS" | grep -q "_SCNTranslateSwiftUIKey"
 printf '%s\n' "$SYMS" | grep -q "_SCNRegisterSwiftUICallback"
+printf '%s\n' "$SYMS" | grep -q "_SCNTranslateSwiftUIText"
 
 cp "$OUT_DYLIB" "$DIST_DYLIB"
 (

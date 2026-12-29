@@ -7,6 +7,8 @@
 //    1. NSBundle -localizedStringForKey:value:table: (NSLocalizedString, String(localized:))
 //    2. CFBundleCopyLocalizedString via __DATA,__interpose (Swift Bundle / CoreFoundation path)
 //    3. UIKit text setters, placeholders, storyboard awakeFromNib, and view-tree traversal
+//    4. SwiftUI Text / LocalizedStringKey initializer rebinding inside the
+//       bundled SideStoreApp.framework (SwiftUITextBridge.swift + SwiftUIImports.m)
 //
 //  The full 2,045-entry dictionary is embedded in __TEXT,__scn_json at link time
 //  and may be hot-updated via Documents/SideStoreCN/zh-Hans.json.
@@ -33,6 +35,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#import "SCNSwiftUIBridge.h"
+
 #pragma mark - State
 
 static NSDictionary<NSString *, NSString *> *SCNDictionary = nil;
@@ -48,7 +52,7 @@ static NSUInteger SCNKeyCount = 0;
 static NSUInteger SCNMaxKeyLength = 0;
 static BOOL SCNExternalJSONFound = NO;
 
-static const NSUInteger SCNSwiftUITextBridgeVersion = 2;
+static const NSUInteger SCNSwiftUITextBridgeVersion = 3;
 static const NSUInteger SCNMaxExternalJSONBytes = 8 * 1024 * 1024;
 
 /// Per-thread recursion guards for the two localization layers.
@@ -350,13 +354,39 @@ static NSString *SCNTranslate(NSString *input) {
 
 #pragma mark - SwiftUI Text Bridge
 
+/// Records the first successfully translated SwiftUI key and refreshes
+/// status.json so diagnostics can confirm the import rebinding actually ran.
+static void SCNRecordSwiftUIBridgeHit(NSString *source) {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        SCNSwiftUIBridgeHit = YES;
+        SCNSwiftUIBridgeFirstKey = [source copy];
+        NSLog(@"[SideStoreCN] SwiftUI text bridge hit: %@", source);
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            SCNWriteStatusJSON(SCNOrigin, SCNKeyCount, SCNExternalJSONFound);
+        });
+    });
+}
+
+/// Called by the Swift wrappers in SwiftUITextBridge.swift after litehook
+/// rebinds SwiftUI's initializers inside SideStoreApp.framework. Returns nil
+/// when no translation applies so Swift keeps SwiftUI's stock behaviour.
+extern "C" NSString *SCNTranslateSwiftUIText(NSString *source) {
+    if (![source isKindOfClass:[NSString class]] || source.length == 0) return nil;
+    if (!SCNEnabled || !SCNIsSideStoreProcess()) return nil;
+    NSString *translated = SCNTranslate(source);
+    if (translated == nil || translated == source || [translated isEqualToString:source]) return nil;
+    SCNRecordSwiftUIBridgeHit(source);
+    return translated;
+}
+
 static NSString *SCNSwiftUIBridgeCallback(NSString *key) {
     if (key.length == 0) return key;
-    if (!SCNSwiftUIBridgeHit) {
-        SCNSwiftUIBridgeHit = YES;
-        SCNSwiftUIBridgeFirstKey = [key copy];
+    NSString *translated = SCNTranslate(key);
+    if (translated != nil && ![translated isEqualToString:key]) {
+        SCNRecordSwiftUIBridgeHit(key);
     }
-    return SCNTranslate(key);
+    return translated;
 }
 
 extern "C" void SCNRegisterSwiftUICallback(SCNSwiftUITranslationCallback callback) {
