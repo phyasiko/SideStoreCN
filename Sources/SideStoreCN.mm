@@ -41,6 +41,7 @@ static NSString *SCNLanguage = @"zh-Hans";
 static NSString *SCNOrigin = @"embedded";
 static BOOL SCNPreloadedBeforeLC = NO;
 static BOOL SCNBuiltinSideStoreContext = NO;
+static BOOL SCNClassicHookInstalled = NO;
 static BOOL SCNSwiftUIBridgeHit = NO;
 static NSString *SCNSwiftUIBridgeFirstKey = nil;
 static NSUInteger SCNKeyCount = 0;
@@ -186,6 +187,7 @@ static void SCNWriteStatusJSON(NSString *source, NSUInteger keyCount, BOOL exter
         @"maxKeyLength": @(SCNMaxKeyLength),
         @"externalJSONFound": @(externalFound),
         @"preloadedBeforeLC": @(SCNPreloadedBeforeLC),
+        @"classicLaunchHookInstalled": @(SCNClassicHookInstalled),
         @"sideStoreContext": @(SCNBuiltinSideStoreContext),
         @"sideStoreProcess": @(SCNComputeSideStoreProcess()),
         @"swiftUITextBridgeVersion": @(SCNSwiftUITextBridgeVersion),
@@ -423,6 +425,23 @@ static void SCNReplaceMethod(Class cls, SEL sel, IMP replacement, IMP *outOrigin
     if (method == NULL) return;
     IMP original = method_getImplementation(method);
     if (class_addMethod(cls, sel, replacement, method_getTypeEncoding(method))) {
+        if (outOriginal != NULL) *outOriginal = original;
+    } else {
+        IMP previous = method_setImplementation(method, replacement);
+        if (outOriginal != NULL) *outOriginal = previous;
+    }
+}
+
+/// Same as SCNReplaceMethod, but for class methods (+selector). Class methods
+/// live on the metaclass, so class_getInstanceMethod(cls, sel) never finds them.
+static void SCNReplaceClassMethod(Class cls, SEL sel, IMP replacement, IMP *outOriginal) {
+    if (cls == Nil || sel == NULL || replacement == NULL) return;
+    Class meta = object_getClass(cls);
+    if (meta == Nil) return;
+    Method method = class_getInstanceMethod(meta, sel);
+    if (method == NULL) return;
+    IMP original = method_getImplementation(method);
+    if (class_addMethod(meta, sel, replacement, method_getTypeEncoding(method))) {
         if (outOriginal != NULL) *outOriginal = original;
     } else {
         IMP previous = method_setImplementation(method, replacement);
@@ -696,25 +715,69 @@ static void SCNHookViewWillAppear(UIViewController *self, SEL _cmd, BOOL animate
 
 #pragma mark - LiveContainer Classic Mode Support
 
-static void SCNEnsurePreloadInLiveContainer(void) {
-    // LiveContainer 3.8.x (add-on support) no longer consumes
-    // Library/preloadLibraries.txt. Only append to an existing list kept by
-    // legacy setups; never create a new inert file.
-    NSString *libDir = [SCNContainerHome() stringByAppendingPathComponent:@"Library"];
-    NSString *preloadFile = [libDir stringByAppendingPathComponent:@"preloadLibraries.txt"];
-    NSFileManager *fm = [NSFileManager defaultManager];
-    if (![fm fileExistsAtPath:preloadFile]) return;
+/// Absolute path of this dylib as loaded by the process. LiveContainer's
+/// main.c feeds every line of Library/preloadLibraries.txt straight to
+/// dlopen(), so the entry must be an absolute path; a bare file name would not
+/// resolve against the current working directory.
+static NSString *SCNSelfImagePath(void) {
+    static dispatch_once_t onceToken;
+    static NSString *path = nil;
+    dispatch_once(&onceToken, ^{
+        Dl_info info;
+        if (dladdr((const void *)&SCNSelfImagePath, &info) && info.dli_fname != NULL) {
+            path = [NSString stringWithUTF8String:info.dli_fname];
+        }
+    });
+    return path;
+}
 
-    NSString *entry = @"SideStoreCN.dylib";
+/// True when this process was started by main.c's preload loop: at that point
+/// neither LC_HOME_PATH (set in LiveContainerMain) nor LC_TWEAKS_FOLDER_ROOT
+/// (set by LCBootstrap before TweakLoader) exists yet, while the combined app's
+/// SideStoreApp.framework is already bundled next to the host executable.
+static BOOL SCNDetectPreloadedBeforeLC(void) {
+    if (getenv("LC_HOME_PATH") != NULL || getenv("LC_TWEAKS_FOLDER_ROOT") != NULL) return NO;
+    return SCNDetectBuiltinSideStore();
+}
+
+/// LiveContainer's main.c reads $HOME/Library/preloadLibraries.txt before
+/// LiveContainerMain(), dlopen()s every listed path and deletes the file.
+/// The built-in SideStore guest is started by relaunching LiveContainer, so
+/// queueing this dylib's absolute path here injects it into the SideStore
+/// process before LCBootstrap. This bypasses TweakLoader, whose constructor
+/// returns early ("Skip loading tweaks") whenever the guest's LCAppInfo.plist
+/// sets dontInjectTweakLoader — which the combined app's bundled
+/// SideStoreApp.framework/LCAppInfo.plist always does.
+///
+/// Only the LiveContainer host process (LC_HOME_PATH present) seeds the list;
+/// the preloaded guest pass and standalone SideStore injections do not.
+static void SCNEnsurePreloadInLiveContainer(void) {
+    NSString *selfPath = SCNSelfImagePath();
+    if (selfPath.length == 0) return;
+
+    NSString *home = SCNContainerHome();
+    if (home.length == 0) return;
+    NSString *libDir = [home stringByAppendingPathComponent:@"Library"];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if (![fm fileExistsAtPath:libDir]) {
+        [fm createDirectoryAtPath:libDir withIntermediateDirectories:YES attributes:nil error:nil];
+    }
+
+    NSString *preloadFile = [libDir stringByAppendingPathComponent:@"preloadLibraries.txt"];
     NSString *existing = [NSString stringWithContentsOfFile:preloadFile encoding:NSUTF8StringEncoding error:nil] ?: @"";
-    if ([existing containsString:entry]) return;
+    for (NSString *line in [existing componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]]) {
+        if ([line isEqualToString:selfPath]) {
+            return;
+        }
+    }
 
     NSMutableString *updated = [existing mutableCopy];
     if (updated.length > 0 && ![updated hasSuffix:@"\n"]) [updated appendString:@"\n"];
-    [updated appendFormat:@"%@\n", entry];
+    [updated appendFormat:@"%@\n", selfPath];
     if ([updated writeToFile:preloadFile atomically:YES encoding:NSUTF8StringEncoding error:nil]) {
-        SCNPreloadedBeforeLC = YES;
-        NSLog(@"[SideStoreCN] Legacy preload list updated");
+        NSLog(@"[SideStoreCN] Queued for next LiveContainer preload: %@", selfPath);
+    } else {
+        NSLog(@"[SideStoreCN] Failed to write %@", preloadFile);
     }
 }
 
@@ -730,6 +793,9 @@ static BOOL SCNHookClassicLaunch(id self, SEL _cmd, NSUInteger classicMode) {
 
 __attribute__((constructor))
 static void SCNBootstrap(void) {
+    if (SCNDetectPreloadedBeforeLC()) {
+        SCNPreloadedBeforeLC = YES;
+    }
     SCNInitializeDictionary();
     SCNRegisterSwiftUICallback(&SCNSwiftUIBridgeCallback);
 
@@ -759,13 +825,25 @@ static void SCNBootstrap(void) {
 
     Class lcUtils = NSClassFromString(@"LCSharedUtils");
     if (lcUtils != Nil) {
-        SCNReplaceMethod(lcUtils,
-                        NSSelectorFromString(@"launchToGuestAppWithClassicMode:"),
-                        (IMP)&SCNHookClassicLaunch,
-                        &SCNOriginalClassicLaunch);
-        NSLog(@"[SideStoreCN] LC classic launch hook ready.");
+        SCNReplaceClassMethod(lcUtils,
+                              NSSelectorFromString(@"launchToGuestAppWithClassicMode:"),
+                              (IMP)&SCNHookClassicLaunch,
+                              &SCNOriginalClassicLaunch);
+        if (SCNOriginalClassicLaunch != NULL) {
+            SCNClassicHookInstalled = YES;
+            NSLog(@"[SideStoreCN] LC classic launch hook ready.");
+        } else {
+            NSLog(@"[SideStoreCN] LC classic launch hook not installed; relying on host preload seeding.");
+        }
     }
 
-    NSLog(@"[SideStoreCN] Hooks armed; earlyPreload=%d builtinSideStore=%d",
+    if (getenv("LC_HOME_PATH") != NULL && SCNBuiltinSideStoreContext && !SCNMainBundleIsSideStore()) {
+        // Running inside the LiveContainer host process (TweakLoader add-on
+        // context). Queue ourselves so the next classic-mode relaunch that opens
+        // the built-in SideStore starts with this dylib preloaded.
+        SCNEnsurePreloadInLiveContainer();
+    }
+
+    NSLog(@"[SideStoreCN] Hooks armed; preloaded=%d builtinSideStore=%d",
           SCNPreloadedBeforeLC, SCNBuiltinSideStoreContext);
 }
