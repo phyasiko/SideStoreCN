@@ -188,6 +188,8 @@ for sym in banned_syms:
           all(sym not in t for t in (mm, swift, imports, header, verify_py)))
 check("release notes count is computed from dictionary",
       all('COUNT="$(python3 -c' in wf and "内置 2045 条" not in wf for wf in (wf15, wf26)))
+check("26-intel is the push-triggered default runner",
+      "push:" in wf26 and "workflow_dispatch:" in wf26 and "push:" not in wf15)
 check("15-intel release title carries version and runner",
       'TITLE="SideStoreCN v${VERSION} · 15-intel build #${RUN_NUM}"' in wf15)
 check("26-intel release title carries version and runner",

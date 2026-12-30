@@ -1,10 +1,5 @@
 name: build-macos-15-intel
 on:
-  push:
-    branches: [main]
-    paths-ignore:
-      - '**.md'
-      - '.gitignore'
   workflow_dispatch:
 
 permissions:
@@ -18,8 +13,8 @@ concurrency:
 jobs:
   build:
     name: build (macos-15-intel)
-    # 本工作流固定使用 macos-15-intel 交叉编译为 arm64；另一台 Mac 对应 build-macos-26-intel.yml。
-    # 两个工作流文件按 runner 标签拆分，各自独立排队、独立发布，互不阻塞，切换只需触发对应文件，无需改文件。
+    # 本工作流固定使用 macos-15-intel 交叉编译为 arm64；另一台 Mac 对应 build-macos-26-intel.yml（默认随 main 推送自动触发）。
+    # 两个工作流文件按 runner 标签拆分，各自独立排队、独立发布，互不阻塞，切换只需触发对应文件，无需改文件。本文件仅支持手动触发。
     runs-on: macos-15-intel
     timeout-minutes: 30
     steps:
