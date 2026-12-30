@@ -60,6 +60,3 @@
 - 仅作用于 SideStore 进程；独立安装的 SideStore 需另行注入。
 - 产物为 ad-hoc 签名，真机签名由 LiveContainer 流程完成。
 
----
-
-词库源自 `seomin0610/SideStore` 提交 `a8bfc494`；工程实现参考 `sanyecaot/LauraTV` 与 `dompling/LC-SS-widget-export`；符号重绑定使用 MIT 许可的 `litehook`。
