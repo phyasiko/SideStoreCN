@@ -50,10 +50,8 @@ jobs:
           ( cd dist && shasum -a 256 -c SHA256SUMS.txt )
           SYMS="$(nm -gU dist/SideStoreCN.dylib)"
           printf '%s\n' "$SYMS" | grep -q "_SCNTranslateSwiftUIText"
-          if printf '%s\n' "$SYMS" | grep -q "_SCNNotifySwiftUIFontBridge\|_SCNSwiftFontSystem"; then
-            echo "Unexpected font-bridge symbol" >&2
-            exit 1
-          fi
+          printf '%s\n' "$SYMS" | grep -q "_SCNNotifySwiftUIFontBridge"
+          printf '%s\n' "$SYMS" | grep -q "_SCNSwiftFontSystem"
           python3 - <<'PY'
           import json, struct
 
@@ -115,7 +113,7 @@ jobs:
           TAG="build-15intel-${RUN_NUM}"
           TITLE="SideStoreCN v${VERSION} (Build ${RUN_NUM} · macos-15-intel)"
           NOTES=$'版本 v'"${VERSION}"$' · Build '"${RUN_NUM}"$' · runner macos-15-intel · commit '"${TARGET_SHA:0:7}"$'\n'
-          NOTES+=$'arm64 / iOS 15+，内置 2045 条简体中文翻译。适配 LiveContainer 二合一：将固定文件名 SideStoreCN.dylib 放入 Documents/Tweaks/UIAddOns/。本版只做简体中文翻译，不修改字体与版本水印；保留预加载项自动续写，并沿用启动/热路径优化：构造器零同步 I/O 与 JSON 解析、热路径单标记快速放行、已译中文免哈希、视图树每控制器只扫描一次、SwiftUI 文本首字节预过滤。'
+          NOTES+=$'arm64 / iOS 15+，内置 2045 条简体中文翻译。适配 LiveContainer 二合一：将固定文件名 SideStoreCN.dylib 放入 Documents/Tweaks/UIAddOns/。本版完整翻译 SideStore，并在设置界面应用 17pt Medium：设置列表行、致谢右侧三个名称（SideStore 团队 / Fabian / Chris）以及设置内 SwiftUI 二级、三级子页；其余页面保持原生字体。不处理版本水印；保留预加载项自动续写与启动/热路径优化。'
           RELEASE_DIR="${RUNNER_TEMP}/sidestorecn-release"
           mkdir -p "$RELEASE_DIR"
           cp dist/SideStoreCN.dylib "$RELEASE_DIR/SideStoreCN.dylib"

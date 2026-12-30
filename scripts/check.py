@@ -54,17 +54,33 @@ for marker in ["SCNStatusQueue", "SCNScheduleStatusRefresh", "SCNWritePreloadEnt
                "SCNReplaceClassMethod", "SCNCheckGuestActiveSlow", "SCNGuestActive"]:
     check("symbol present: " + marker, marker in mm)
 
-# No font rewriting anywhere (UI fonts stay exactly as SideStore ships them).
-for name in ["SCNCreditsValueTexts", "SCNFontMatches", "SCNApplyLabelFont", "SCNBold17Font",
-             "SCNMedium17Font", "SCNIsBoldSystem17Font", "SCNOwningViewController",
-             "SCNIsSettingsController", "SCNNormalizeLabelFontIfNeeded",
-             "SCNNotifySwiftUIFontBridge", "SCNSwiftUIFontBridgeHit", "swiftUIFontBridge",
-             "NSFontAttributeName", "UIFont", "setFont:", "label.font"]:
-    check("font code absent: " + name, name not in mm)
-for name in ["Font.system", "Font.headline", "SCNSwiftFontSystem", "SCNNotifySwiftUIFontBridge"]:
-    check("font bridge absent: " + name, name not in swift and name not in imports)
-check("no font symbol rebinds", "FontV" not in imports and "SCNOriginalFont" not in imports)
-check("font notify decl absent", "SCNNotifySwiftUIFontBridge" not in header)
+# Settings-only typography: UIKit 17pt rows + credits right column, and the
+# SwiftUI font bridge gated to the Settings navigation stack.
+for marker in ["SCNCreditsValueTexts", "SCNFontMatches", "SCNApplyLabelFont",
+               "SCNNormalizeLabelFontIfNeeded", "SCNIsSettingsController",
+               "SCNControllerInsideSettingsStack", "SCNWindowStackInSettings",
+               "SCNShouldSoftenSwiftUIFont", "SCNNotifySwiftUIFontBridge"]:
+    check("font symbol present: " + marker, marker in mm)
+for text in ['@"SideStore 团队"', '@"SideStore Team"', '@"Fabian (thdev)"', '@"Chris (LitRitt)"']:
+    check("credits value in set: " + text, text in mm)
+check("credits target is Medium",
+      "UIFont systemFontOfSize:17 weight:UIFontWeightMedium" in mm)
+check("font compare uses fontName",
+      "[font.fontName isEqualToString:target.fontName]" in mm and "[font isEqual:" not in mm)
+check("settings gate matches SettingsViewController",
+      'strstr(name, "SettingsViewController")' in mm)
+check("swift font softening is gated",
+      swift.count("SCNShouldSoftenSwiftUIFont()") >= 2 and "SCNSwiftFontSystem" in swift)
+check("font gate in C ABI",
+      "SCNShouldSoftenSwiftUIFont" in header and "SCNNotifySwiftUIFontBridge" in header)
+check("font factories rebound only by imports bridge",
+      all(x in imports for x in ("SCNOriginalFontSystem", "SCNOriginalFontSystemOptional",
+                                 "SCNOriginalFontHeadline"))
+      and "Font.body.weight(.medium)" in swift and "Font.headline" in swift)
+check("font gate cached (50 ms)", "now - lastCheck < 0.05" in mm)
+check("no setFont / viewDidAppear / didMoveToWindow hooks",
+      all(sel not in mm for sel in ("@selector(setFont:)", "@selector(viewDidAppear:)",
+                                    "@selector(didMoveToWindow)")))
 
 # No watermark handling: LiveContainer's version label is left untouched.
 for name in ["SCNIsLiveContainerVersionOverlayText", "SCNApplyVersionOverlayTransparency",
@@ -128,7 +144,7 @@ check("view tree sweep is once per controller",
       "objc_setAssociatedObject(self, &SCNViewTreeSweptKey, @YES," in mm)
 check("swift wrapper pre-filters non-Latin text",
       "source.utf8.first" in swift and "first < 0x80 || first == 0xE2" in swift)
-check("status schema bumped", '@"schemaVersion": @4,' in mm)
+check("status schema bumped", '@"schemaVersion": @5,' in mm)
 
 # Removed mechanisms must not come back (slow, invasive, or visually ineffective).
 for name in ["SCNMatchCreditsRowFontIfNeeded", "SCNAccountFieldTexts", "SCNCreditsRoleTexts",
@@ -138,16 +154,15 @@ for name in ["SCNMatchCreditsRowFontIfNeeded", "SCNAccountFieldTexts", "SCNCredi
              "SCNEnsurePreloadInLiveContainer", "SCNDetectPreloadedBeforeLC",
              "SCNVersionOverlaySuppressed", "SCNNoteVersionOverlaySuppressed",
              "versionOverlaySuppressed", "uiFontMediumHits", "uiFontPolicyVersion",
-             "lateNavTitleFixes", "swiftUIFontBridgeHit", "swiftUIFontBridgeVersion"]:
+             "lateNavTitleFixes", "swiftUIFontBridgeVersion"]:
     check("removed symbol absent: " + name, name not in mm)
 for selector in ["@selector(setFont:)", "@selector(viewDidAppear:)", "@selector(didMoveToWindow)"]:
     check("removed hook absent: " + selector, selector not in mm)
 check("no diag.json file write", '@"diag.json"' not in mm)
 
 # Export symbols expected by build.sh and both workflows.
-expected_syms = ["_SCNTranslateSwiftUIText"]
-banned_syms = ["_SCNNotifySwiftUIFontBridge", "_SCNSwiftFontSystem",
-               "_SCNTranslateSwiftUIKey", "_SCNRegisterSwiftUICallback"]
+expected_syms = ["_SCNTranslateSwiftUIText", "_SCNNotifySwiftUIFontBridge", "_SCNSwiftFontSystem"]
+banned_syms = ["_SCNTranslateSwiftUIKey", "_SCNRegisterSwiftUICallback", "_SCNDiagRecord"]
 for sym in expected_syms:
     check("build.sh checks " + sym, sym in build_sh)
     check("15-intel workflow checks " + sym, sym in wf15)
@@ -162,9 +177,10 @@ for name, wf in (("15-intel", wf15), ("26-intel", wf26)):
     check("%s workflow has Static checks" % name, "name: Static checks" in wf)
 
 # Status file fields.
-for field in ["buildTag", "sideStoreProcess", "preloadedBeforeLC", "swiftUITextBridgeHit"]:
+for field in ["buildTag", "sideStoreProcess", "preloadedBeforeLC", "swiftUITextBridgeHit",
+              "swiftUIFontBridgeHit"]:
     check("status field: " + field, field in mm and field in readme)
-check("status schema documented", "schemaVersion=4" in readme)
+check("status schema documented", "schemaVersion=5" in readme)
 
 # Guard against duplicate colons in switch case labels.
 for stripped in [l.strip() for l in mm.splitlines() if l.strip().startswith("case ")]:

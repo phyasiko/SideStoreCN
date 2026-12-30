@@ -2,16 +2,16 @@
 
 # SideStoreCN
 
-**为 LiveContainer「二合一」内置 SideStore 提供简体中文界面翻译**
+**为 LiveContainer「二合一」内置 SideStore 提供简体中文翻译与设置界面字体优化**
 
 [![iOS](https://img.shields.io/badge/iOS-15%2B-000000?style=flat-square&logo=apple&logoColor=white)](https://github.com/phyasiko/SideStoreCN)
 [![Arch](https://img.shields.io/badge/Arch-arm64-2f81f7?style=flat-square)](https://github.com/phyasiko/SideStoreCN)
-[![Version](https://img.shields.io/badge/version-1.3.1-2ea44f?style=flat-square)](https://github.com/phyasiko/SideStoreCN/releases)
+[![Version](https://img.shields.io/badge/version-1.3.2-2ea44f?style=flat-square)](https://github.com/phyasiko/SideStoreCN/releases)
 [![Entries](https://img.shields.io/badge/%E8%AF%8D%E5%BA%93-2%2C045%20%E6%9D%A1-8957e5?style=flat-square)](https://github.com/phyasiko/SideStoreCN)
 
 </div>
 
-一个只负责翻译的 `.dylib`：把 SideStore 的界面文案完整替换为简体中文，不改字体、不改布局，也不触碰 LiveContainer 的版本水印。内置词库，放入即用。
+SideStore 界面完整简体中文化；字体处理只作用于设置界面，列表行、致谢右侧名称与设置内 SwiftUI 子页统一为 Medium。内置词库，放入即用。
 
 ## 特性
 
@@ -19,9 +19,10 @@
 | --- | --- |
 | **完整词库** | 内置 2,045 条译文，整串精确匹配；支持外部 `zh-Hans.json` 热更新（逐条校验，最大 8 MB，`"enabled": false` 可停用）。 |
 | **多层覆盖** | 覆盖 `NSBundle`、`CFBundleCopyLocalizedString`、Storyboard 与 UIKit 文本控件，以及 SwiftUI `Text` / `LocalizedStringKey` 构造入口。 |
-| **纯净无侵入** | 只替换文案：不改字体、字重、颜色与布局；不处理版本水印，不增删窗口或视图。 |
+| **设置字体** | 仅设置界面为 Medium：列表行与致谢右侧三个名称（SideStore 团队、Fabian、Chris）为 17pt Medium；设置内 SwiftUI 二级、三级子页的 15–18pt semibold/bold 与 `.headline` 为 Medium。其余页面保持系统原生字体。 |
+| **不碰布局** | 不修改窗口层级、视图结构与 LiveContainer 版本水印，不增删任何视图。 |
 | **首次进入可用** | 预加载项在每次启动、`main.c` 消费 `preloadLibraries.txt` 后自动续写，内置 SideStore 首次进入即被注入。 |
-| **轻量** | 构造器零同步 I/O、零 JSON 解析；热路径仅一次 volatile 读取并提前拒绝已译中文；每个控制器只遍历一次视图树；`status.json` 由后台串行队列去抖写入。 |
+| **轻量** | 构造器零同步 I/O、零 JSON 解析；热路径仅一次 volatile 读取并提前拒绝已译中文；每个控制器只遍历一次视图树；SwiftUI 字体门控带 50 ms 缓存；`status.json` 由后台串行队列去抖写入。 |
 
 ## 安装
 
@@ -34,8 +35,8 @@
 
 ## 状态与排查
 
-- 状态文件：`<LC_HOME_PATH>/Documents/SideStoreCN/status.json`（`schemaVersion=4`），含 `buildTag`、`status`、`source`、`translationCount`、`preloadedBeforeLC`、`classicLaunchHookInstalled`、`sideStoreContext`、`sideStoreProcess`、`swiftUITextBridgeHit`、`checkedAt`。
-- 日志：Console 过滤 `[SideStoreCN]`，启动日志含 `build=1.3.1`。
+- 状态文件：`<LC_HOME_PATH>/Documents/SideStoreCN/status.json`（`schemaVersion=5`），含 `buildTag`、`status`、`source`、`translationCount`、`preloadedBeforeLC`、`classicLaunchHookInstalled`、`sideStoreContext`、`sideStoreProcess`、`swiftUITextBridgeHit`、`swiftUIFontBridgeHit`、`checkedAt`。
+- 日志：Console 过滤 `[SideStoreCN]`，启动日志含 `build=1.3.2`。
 - `sideStoreProcess=false` 且 `checkedAt` 不更新：模块未注入 SideStore 进程，请检查路径与插件开关，并确认已重开过 LiveContainer。
 
 ## 构建
@@ -46,9 +47,9 @@
 
 | 路径 | 说明 |
 | --- | --- |
-| `Sources/SideStoreCN.mm` | 注入、预加载、词典加载、状态与 UIKit / CoreFoundation 翻译钩子 |
-| `Sources/SwiftUITextBridge.swift` | SwiftUI 文本包装 |
-| `Sources/SwiftUIImports.m` | 仅对 `SideStoreApp.framework` 重绑定 SwiftUI 文本导入符号 |
+| `Sources/SideStoreCN.mm` | 注入、预加载、词典、状态、翻译钩子与设置字体处理 |
+| `Sources/SwiftUITextBridge.swift` | SwiftUI 文本与字重包装 |
+| `Sources/SwiftUIImports.m` | 仅对 `SideStoreApp.framework` 重绑定 SwiftUI 文本导入与字体工厂 |
 | `Sources/SCNSwiftUIBridge.h` | Swift 与 Objective-C++ 的 C ABI |
 | `Resources/zh-Hans.json` / `zh-Hans.min.json` | 完整词库 / 构建期内嵌词库 |
 | `scripts/build.sh`、`scripts/check.py` | 编译、内嵌、签名；静态不变量检查 |
@@ -59,4 +60,3 @@
 - 仅精确匹配词条；运行期拼接与模板插值（如 `Text("... \(value)")`）不在覆盖范围。
 - 仅作用于 SideStore 进程；独立安装的 SideStore 需另行注入。
 - 产物为 ad-hoc 签名，真机签名由 LiveContainer 流程完成。
-

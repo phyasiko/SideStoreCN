@@ -11,6 +11,13 @@ extern "C" {
 /// exact dictionary match (the caller then keeps SwiftUI's stock behaviour).
 FOUNDATION_EXPORT NSString * _Nullable SCNTranslateSwiftUIText(NSString * _Nonnull source);
 
+/// YES only while the key window is showing the Settings navigation stack;
+/// the SwiftUI font wrappers soften weights only when this returns YES.
+FOUNDATION_EXPORT BOOL SCNShouldSoftenSwiftUIFont(void);
+
+/// Called by the SwiftUI font wrappers after a weight was actually softened.
+FOUNDATION_EXPORT void SCNNotifySwiftUIFontBridge(void);
+
 #ifdef __cplusplus
 }
 #endif

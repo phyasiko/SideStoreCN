@@ -1,5 +1,5 @@
-// Rebinds SwiftUI's text initializers only inside the bundled SideStore
-// guest executable (SideStoreApp.framework). LiveContainer
+// Rebinds SwiftUI's text initializers and font factories only inside the
+// bundled SideStore guest executable (SideStoreApp.framework). LiveContainer
 // preloads tweaks with dlopen(), which does not apply a new static __interpose
 // table to images that are loaded later, so litehook rewrites the guest's
 // symbol imports instead.
@@ -18,6 +18,18 @@ extern void SCNOriginalKeyLiteral(void)
     __asm__("_$s7SwiftUI18LocalizedStringKeyV13stringLiteralACSS_tcfC");
 extern void SCNOriginalKeyValue(void)
     __asm__("_$s7SwiftUI18LocalizedStringKeyVyACSScfC");
+
+// SwiftUI font factories (imported by SideStoreApp.framework). The wrappers
+// soften weights only while the Settings stack is on screen.
+extern void SCNSwiftFontSystem(void);
+extern void SCNSwiftFontSystemOptional(void);
+extern void SCNSwiftFontHeadline(void);
+extern void SCNOriginalFontSystem(void)
+    __asm__("_$s7SwiftUI4FontV6system4size6weight6designAC12CoreGraphics7CGFloatV_AC6WeightVAC6DesignOtFZ");
+extern void SCNOriginalFontSystemOptional(void)
+    __asm__("_$s7SwiftUI4FontV6system4size6weight6designAC12CoreGraphics7CGFloatV_AC6WeightVSgAC6DesignOSgtFZ");
+extern void SCNOriginalFontHeadline(void)
+    __asm__("_$s7SwiftUI4FontV8headlineACvgZ");
 
 static void SCNBindSwiftUIImports(const struct mach_header *header, intptr_t slide) {
     (void)slide;
@@ -39,6 +51,21 @@ static void SCNBindSwiftUIImports(const struct mach_header *header, intptr_t sli
     litehook_rebind_symbol((const mach_header_u *)header,
                            SCNOriginalKeyValue,
                            SCNSwiftUIKeyValue,
+                           NULL);
+
+    // SwiftUI font factories. Must run only after the wrapper gates on the
+    // Settings stack; other pages keep the original fonts.
+    litehook_rebind_symbol((const mach_header_u *)header,
+                           SCNOriginalFontSystem,
+                           SCNSwiftFontSystem,
+                           NULL);
+    litehook_rebind_symbol((const mach_header_u *)header,
+                           SCNOriginalFontSystemOptional,
+                           SCNSwiftFontSystemOptional,
+                           NULL);
+    litehook_rebind_symbol((const mach_header_u *)header,
+                           SCNOriginalFontHeadline,
+                           SCNSwiftFontHeadline,
                            NULL);
 }
 

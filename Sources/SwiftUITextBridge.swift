@@ -44,3 +44,57 @@ public func scnKeyLiteral(_ content: __owned String) -> LocalizedStringKey {
 public func scnKeyValue(_ content: __owned String) -> LocalizedStringKey {
     LocalizedStringKey(scnTranslated(content) ?? content)
 }
+
+// MARK: - SwiftUI Font Weight Bridge (Settings only)
+//
+// SwiftUI resolves fonts inside its own framework, so UIKit label hooks never
+// reach settings sub-pages hosted by UIHostingController. These wrappers
+// replace the font factory symbols imported by SideStoreApp.framework (see
+// SwiftUIImports.m); they run only when a view builds its Font value, never
+// during text shaping or per-frame drawing.
+//
+// Every softening is gated by SCNShouldSoftenSwiftUIFont(): only pages in the
+// Settings navigation stack change. 15-18 pt semibold/bold become medium and
+// .headline becomes body-medium; all other pages keep SwiftUI's stock fonts.
+
+@inline(__always)
+private func scnAdjustedWeight(_ size: CGFloat, _ weight: Font.Weight) -> Font.Weight {
+    guard size >= 15, size <= 18, weight == .semibold || weight == .bold else {
+        return weight
+    }
+    return SCNShouldSoftenSwiftUIFont() ? .medium : weight
+}
+
+/// Replacement for `Font.system(size:weight:design:)` (non-optional weight).
+@_silgen_name("SCNSwiftFontSystem")
+public func scnFontSystem(_ size: CGFloat, _ weight: Font.Weight, _ design: Font.Design) -> Font {
+    let adjusted = scnAdjustedWeight(size, weight)
+    if adjusted != weight {
+        SCNNotifySwiftUIFontBridge()
+        return Font.system(size: size, weight: adjusted, design: design)
+    }
+    return Font.system(size: size, weight: weight, design: design)
+}
+
+/// Replacement for `Font.system(size:weight:design:)` (optional weight).
+@_silgen_name("SCNSwiftFontSystemOptional")
+public func scnFontSystemOptional(_ size: CGFloat, _ weight: Font.Weight?, _ design: Font.Design) -> Font {
+    guard let weight else {
+        return Font.system(size: size, design: design)
+    }
+    let adjusted = scnAdjustedWeight(size, weight)
+    if adjusted != weight {
+        SCNNotifySwiftUIFontBridge()
+    }
+    return Font.system(size: size, weight: adjusted, design: design)
+}
+
+/// Replacement for `Font.headline` (17 pt semibold by default).
+@_silgen_name("SCNSwiftFontHeadline")
+public func scnFontHeadline() -> Font {
+    if SCNShouldSoftenSwiftUIFont() {
+        SCNNotifySwiftUIFontBridge()
+        return Font.body.weight(.medium)
+    }
+    return Font.headline
+}
