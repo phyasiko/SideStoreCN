@@ -128,8 +128,10 @@ PY
 
 SYMS="$(nm -gU "$OUT_DYLIB")"
 printf '%s\n' "$SYMS" | grep -q "_SCNTranslateSwiftUIText"
-printf '%s\n' "$SYMS" | grep -q "_SCNNotifySwiftUIFontBridge"
-printf '%s\n' "$SYMS" | grep -q "_SCNSwiftFontSystem"
+if printf '%s\n' "$SYMS" | grep -q "_SCNSwiftFontSystem\|_SCNNotifySwiftUIFontBridge"; then
+  echo "Unexpected font-bridge symbol in $OUT_DYLIB" >&2
+  exit 1
+fi
 
 cp "$OUT_DYLIB" "$DIST_DYLIB"
 (

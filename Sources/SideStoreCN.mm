@@ -22,18 +22,19 @@
 //      translated.
 //    - The external JSON dictionary is schema-validated; non-string entries
 //      from a hand-edited file can never reach the lookup table.
-//    - v1.2.9 keeps the lean v1.2.3 baseline: credits values (right column)
-//      go to Medium; the LiveContainer version overlay label is made
-//      transparent (alpha 0; text, frame and window untouched); the preload
-//      entry is re-armed after main.c consumes it so the built-in SideStore
-//      is injected on the first entry. Status writes are coalesced onto one
-//      background serial queue, and the label hot paths exit before process
-//      detection, font lookup or responder-chain walks.
+//    - v1.3.1 is translation-only: no font rewriting and no watermark
+//      manipulation. The constructor performs no disk I/O and no JSON
+//      parsing (dictionary loads lazily, pre-warmed in the background), hooks
+//      exit on a single volatile flag in the SideStore guest, already
+//      localized CJK text is rejected before hashing, the view-tree sweep
+//      runs once per view controller, and the SwiftUI text wrapper filters
+//      non-Latin strings before bridging to Objective-C.
 //
 
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <CoreFoundation/CoreFoundation.h>
+#include <dispatch/dispatch.h>
 #import <objc/runtime.h>
 #import <dlfcn.h>
 #import <mach-o/dyld.h>
@@ -55,18 +56,17 @@ static BOOL SCNBuiltinSideStoreContext = NO;
 static BOOL SCNClassicHookInstalled = NO;
 static BOOL SCNSwiftUIBridgeHit = NO;
 static NSString *SCNSwiftUIBridgeFirstKey = nil;
-static BOOL SCNSwiftUIFontBridgeHit = NO;
-static BOOL SCNVersionOverlayTransparent = NO;
+/// Set once the running guest is SideStore; hot hooks then just read it.
+static volatile BOOL SCNGuestActive = NO;
 static NSString *SCNLaunchHome = nil;
 static NSUInteger SCNKeyCount = 0;
 static NSUInteger SCNMaxKeyLength = 0;
 static BOOL SCNExternalJSONFound = NO;
 
 static const NSUInteger SCNSwiftUITextBridgeVersion = 3;
-static const NSUInteger SCNSwiftUIFontBridgeVersion = 1;
 static const NSUInteger SCNMaxExternalJSONBytes = 8 * 1024 * 1024;
 /// Must match VERSION; written to status.json so diagnostics identify the build.
-static const char SCNBuildTag[] = "1.2.9";
+static const char SCNBuildTag[] = "1.3.1";
 
 /// Per-thread recursion guards for the two localization layers.
 static thread_local int SCNBundleHookDepth = 0;
@@ -204,7 +204,7 @@ static void SCNWriteStatusJSON(NSString *source, NSUInteger keyCount, BOOL exter
         [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
     }
     NSDictionary *status = @{
-        @"schemaVersion": @3,
+        @"schemaVersion": @4,
         @"buildTag": [NSString stringWithUTF8String:SCNBuildTag],
         @"status": SCNEnabled ? @"active" : @"disabled",
         @"language": SCNLanguage ?: @"zh-Hans",
@@ -219,9 +219,6 @@ static void SCNWriteStatusJSON(NSString *source, NSUInteger keyCount, BOOL exter
         @"swiftUITextBridgeVersion": @(SCNSwiftUITextBridgeVersion),
         @"swiftUITextBridgeHit": @(SCNSwiftUIBridgeHit),
         @"swiftUITextBridgeFirstKey": SCNSwiftUIBridgeFirstKey ?: @"",
-        @"swiftUIFontBridgeVersion": @(SCNSwiftUIFontBridgeVersion),
-        @"swiftUIFontBridgeHit": @(SCNSwiftUIFontBridgeHit),
-        @"versionOverlayTransparent": @(SCNVersionOverlayTransparent),
         @"checkedAt": @([[NSDate date] timeIntervalSince1970])
     };
     NSData *data = [NSJSONSerialization dataWithJSONObject:status options:NSJSONWritingPrettyPrinted error:nil];
@@ -231,6 +228,9 @@ static void SCNWriteStatusJSON(NSString *source, NSUInteger keyCount, BOOL exter
 /// Requests an asynchronous status.json rewrite. Coalesced: at most one block
 /// is queued at a time, so callers only flip one atomic flag.
 static void SCNScheduleStatusRefresh(void) {
+    // Dictionary not loaded yet: SCNInitializeDictionary schedules the first
+    // real write itself once it has real values to report.
+    if (SCNDictionary == nil) return;
     static bool pending = false;
     if (__atomic_exchange_n(&pending, true, __ATOMIC_ACQ_REL)) return;
     dispatch_async(SCNStatusQueue(), ^{
@@ -239,16 +239,30 @@ static void SCNScheduleStatusRefresh(void) {
     });
 }
 
-static BOOL SCNIsSideStoreProcess(void) {
-    static BOOL isSideStore = NO;
-    if (!isSideStore) isSideStore = SCNComputeSideStoreProcess();
-    if (isSideStore) {
-        // The constructor runs while the host UI is active; refresh once when
-        // the process turns out to be SideStore (first guest call or swap).
-        static dispatch_once_t onceToken;
-        dispatch_once(&onceToken, ^{ SCNScheduleStatusRefresh(); });
+/// Slow path, only used until SCNGuestActive flips. It re-evaluates only when
+/// the main-bundle instance or the dyld image count changed (the two events
+/// that mark the switch from the LiveContainer host to the built-in SideStore
+/// guest), so hooks running in the host UI stay nearly free too.
+static BOOL SCNCheckGuestActiveSlow(void) {
+    static const void *lastMainBundle = NULL;
+    static uint32_t lastImageCount = 0;
+    NSBundle *main = [NSBundle mainBundle];
+    const void *mainPtr = (__bridge const void *)main;
+    uint32_t count = _dyld_image_count();
+    if (mainPtr == lastMainBundle && count == lastImageCount) return NO;
+    lastMainBundle = mainPtr;
+    lastImageCount = count;
+    if (SCNComputeSideStoreProcess()) {
+        SCNGuestActive = YES;
+        return YES;
     }
-    return isSideStore;
+    return NO;
+}
+
+/// Hot-path process check: a single volatile load once active.
+static inline BOOL SCNIsSideStoreProcess(void) {
+    if (__builtin_expect(SCNGuestActive, 1)) return YES;
+    return SCNCheckGuestActiveSlow();
 }
 
 #pragma mark - Dictionary Loading
@@ -302,8 +316,6 @@ static NSData *SCNLoadEmbeddedJSONData(void) {
 static void SCNInitializeDictionary(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        SCNBuiltinSideStoreContext = SCNDetectBuiltinSideStore();
-
         NSString *externalPath = [SCNDocumentsSubdir() stringByAppendingPathComponent:@"zh-Hans.json"];
         NSData *extData = [NSData dataWithContentsOfFile:externalPath];
         BOOL externalFound = (extData != nil);
@@ -342,7 +354,7 @@ static void SCNInitializeDictionary(void) {
         NSLog(@"[SideStoreCN] %@ lang=%@ keys=%lu enabled=%d builtinSideStore=%d",
               SCNOrigin, SCNLanguage, (unsigned long)SCNKeyCount, SCNEnabled,
               SCNBuiltinSideStoreContext);
-        // Never block the constructor (main thread) on disk I/O.
+        // Status is written asynchronously on a background serial queue.
         SCNScheduleStatusRefresh();
     });
 }
@@ -356,8 +368,10 @@ static NSCharacterSet *SCNWhitespaceSet(void) {
     return set;
 }
 
-static BOOL SCNIsWhitespace(unichar c) {
-    return [SCNWhitespaceSet() characterIsMember:c];
+/// Inline, allocation-free approximation of the whitespace set used for
+/// storyboard padding (ASCII control/space, NBSP and ideographic space).
+static inline BOOL SCNIsEdgeWhitespace(unichar c) {
+    return c <= 0x20 || c == 0xA0 || c == 0x3000;
 }
 
 static NSString *SCNTranslate(NSString *input) {
@@ -365,22 +379,30 @@ static NSString *SCNTranslate(NSString *input) {
     if (SCNDictionary == nil) SCNInitializeDictionary();
 
     NSUInteger len = input.length;
-    if (len <= SCNMaxKeyLength) {
-        // Fast reject: every key is ASCII except three typographic-quote keys
-        // starting with U+201C, so already-localized CJK text skips hashing.
-        unichar first = [input characterAtIndex:0];
-        if (first < 128 || first == 0x201C) {
+    if (len > SCNMaxKeyLength + 16) return input;
+
+    // Fast reject: every key is ASCII except three typographic-quote keys
+    // starting with U+201C, so already-localized CJK text returns before any
+    // dictionary lookup or whitespace scan.
+    unichar first = [input characterAtIndex:0];
+    if (first >= 128) {
+        if (first == 0x201C && len <= SCNMaxKeyLength) {
             NSString *hit = SCNDictionary[input];
             if (hit.length > 0) return hit;
+        } else if (!SCNIsEdgeWhitespace(first)) {
+            return input;
         }
+    } else if (len <= SCNMaxKeyLength) {
+        NSString *hit = SCNDictionary[input];
+        if (hit.length > 0) return hit;
     }
 
     // Bounded whitespace tolerance for storyboard / attributed strings.
     // Only allocate a trimmed copy when the string is actually padded.
-    if (len > 2 && len <= SCNMaxKeyLength + 16) {
-        unichar first = [input characterAtIndex:0];
-        unichar last = [input characterAtIndex:len - 1];
-        if (SCNIsWhitespace(first) || SCNIsWhitespace(last)) {
+    if (len > 2) {
+        BOOL edge = SCNIsEdgeWhitespace(first);
+        if (!edge) edge = SCNIsEdgeWhitespace([input characterAtIndex:len - 1]);
+        if (edge) {
             NSString *trimmed = [input stringByTrimmingCharactersInSet:SCNWhitespaceSet()];
             if (trimmed.length > 0 && trimmed.length < len) {
                 NSString *trimmedHit = SCNDictionary[trimmed];
@@ -411,24 +433,13 @@ static void SCNRecordSwiftUIBridgeHit(NSString *source) {
 /// rebinds SwiftUI's initializers inside SideStoreApp.framework. Returns nil
 /// when no translation applies so Swift keeps SwiftUI's stock behaviour.
 extern "C" NSString *SCNTranslateSwiftUIText(NSString *source) {
+    if (!SCNEnabled) return nil;
     if (![source isKindOfClass:[NSString class]] || source.length == 0) return nil;
-    if (!SCNEnabled || !SCNIsSideStoreProcess()) return nil;
+    if (!SCNIsSideStoreProcess()) return nil;
     NSString *translated = SCNTranslate(source);
     if (translated == nil || translated == source || [translated isEqualToString:source]) return nil;
     SCNRecordSwiftUIBridgeHit(source);
     return translated;
-}
-
-/// Called by the Swift font wrappers in SwiftUITextBridge.swift only when a
-/// font weight was actually softened. One-time flag + async status refresh,
-/// so the font path stays allocation-free after the first rewrite.
-extern "C" void SCNNotifySwiftUIFontBridge(void) {
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        SCNSwiftUIFontBridgeHit = YES;
-        NSLog(@"[SideStoreCN] SwiftUI font bridge active (semibold/bold 15-18pt -> medium)");
-        SCNScheduleStatusRefresh();
-    });
 }
 
 #pragma mark - Bundle Filter
@@ -439,6 +450,10 @@ extern "C" void SCNNotifySwiftUIFontBridge(void) {
 static BOOL SCNBundleIsAllowed(NSBundle *bundle) {
     if (!SCNIsSideStoreProcess()) return NO;
     if (bundle == nil) return YES;
+    // Main bundle is the common case (NSLocalizedString / Bundle.main) and is
+    // always allowed while the SideStore guest is active: skip bundlePath,
+    // UTF-8 conversion and strcmp.
+    if (bundle == [NSBundle mainBundle]) return YES;
 
     NSString *path = bundle.bundlePath;
     const char *mainPath = SCNMainBundlePathCString();
@@ -549,6 +564,7 @@ static CFStringRef SCNCallOriginalCFBundleLocalized(CFBundleRef bundle, CFString
 static BOOL SCNCFBundleIsAllowed(CFBundleRef bundle) {
     if (!SCNIsSideStoreProcess()) return NO;
     if (bundle == NULL) return YES;
+    if (bundle == CFBundleGetMainBundle()) return YES;
     char buf[PATH_MAX] = {0};
     CFURLRef url = CFBundleCopyBundleURL(bundle);
     if (url != NULL) {
@@ -611,154 +627,6 @@ static struct {
 
 static void SCNLocalizeViewTree(UIView *view);
 
-/// LiveContainer itself injects this text into the built-in SideStore process
-/// through a PassthroughWindow (UIWindowLevelAlert):
-/// "LC <ver>, SS <ver>\niOS <ver> (<build>), <device>".
-/// It overlaps SideStore's custom tab bar; the label is made transparent.
-static BOOL SCNIsLiveContainerVersionOverlayText(NSString *text) {
-    if (![text isKindOfClass:[NSString class]] || text.length < 16) return NO;
-    if ([text characterAtIndex:0] != 'L' || ![text hasPrefix:@"LC "]) return NO;
-    if ([text rangeOfString:@", SS "].location == NSNotFound) return NO;
-    if ([text rangeOfString:@"iOS "].location == NSNotFound) return NO;
-    return [text rangeOfString:@"\niOS "].location != NSNotFound ||
-           [text rangeOfString:@", iOS "].location != NSNotFound;
-}
-
-static void SCNNoteVersionOverlayTransparent(void) {
-    if (SCNVersionOverlayTransparent) return;
-    SCNVersionOverlayTransparent = YES;
-    NSLog(@"[SideStoreCN] Version overlay label set to alpha 0");
-    SCNScheduleStatusRefresh();
-}
-
-/// The only change made to the watermark label: alpha = 0. Its text, frame,
-/// superview, hidden flag and window level stay exactly as LiveContainer set them.
-static void SCNApplyVersionOverlayTransparency(UILabel *label) {
-    if (label == nil) return;
-    if (label.alpha != 0.0) label.alpha = 0.0;
-    SCNNoteVersionOverlayTransparent();
-}
-
-/// SideStore's credits values on the right (SideStore Team / Fabian (thdev) /
-/// Chris (LitRitt)) are semibold 17pt in Settings.storyboard. Only these three
-/// are re-weighted to 17pt Medium. The four left role labels and the account
-/// fields are deliberately left untouched.
-static NSSet<NSString *> *SCNCreditsValueTexts(void) {
-    static NSSet<NSString *> *texts;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        texts = [NSSet setWithArray:@[@"SideStore 团队", @"SideStore Team",
-                                      @"Fabian (thdev)", @"Chris (LitRitt)"]];
-    });
-    return texts;
-}
-
-/// Compares font identity by name: UIFont -isEqual: treats same-size system
-/// fonts of different weights (Regular / Medium / Semibold) as equal.
-static BOOL SCNFontMatches(UIFont *font, UIFont *target) {
-    if (font == nil || target == nil) return NO;
-    if (font.pointSize < target.pointSize - 0.01 || font.pointSize > target.pointSize + 0.01) return NO;
-    return [font.fontName isEqualToString:target.fontName];
-}
-
-static UIFont *SCNBold17Font(void) {
-    static UIFont *font;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{ font = [UIFont boldSystemFontOfSize:17]; });
-    return font;
-}
-
-static UIFont *SCNMedium17Font(void) {
-    static UIFont *font;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        font = [UIFont systemFontOfSize:17 weight:UIFontWeightMedium];
-    });
-    return font;
-}
-
-/// True when `font` is the default bold system font at the settings-list row
-/// size (17pt). Other bold sizes (navigation titles, headers) are left alone.
-static BOOL SCNIsBoldSystem17Font(UIFont *font) {
-    if (font == nil) return NO;
-    CGFloat size = font.pointSize;
-    if (size < 16.99 || size > 17.01) return NO;
-    return SCNFontMatches(font, SCNBold17Font());
-}
-
-static UIViewController *SCNOwningViewController(UIView *view) {
-    UIResponder *responder = view;
-    while (responder != nil) {
-        if ([responder isKindOfClass:[UIViewController class]]) {
-            return (UIViewController *)responder;
-        }
-        responder = responder.nextResponder;
-    }
-    return nil;
-}
-
-static BOOL SCNIsSettingsController(UIViewController *vc) {
-    if (vc == nil) return NO;
-    const char *name = object_getClassName(vc);
-    return name != NULL && strstr(name, "SettingsViewController") != NULL;
-}
-
-/// True when the label already displays `target` (plain font or the font
-/// attribute of its attributed text).
-static BOOL SCNLabelMatchesFont(UILabel *label, UIFont *target) {
-    if (target == nil) return NO;
-    if (label.attributedText.length > 0) {
-        id attrFont = [label.attributedText attribute:NSFontAttributeName atIndex:0 effectiveRange:NULL];
-        if ([attrFont isKindOfClass:[UIFont class]]) return SCNFontMatches((UIFont *)attrFont, target);
-    }
-    return SCNFontMatches(label.font, target);
-}
-
-/// Applies a font to a label. Storyboard labels may carry attributed text, for
-/// which -[UILabel setFont:] has no visible effect; those get a full-range
-/// NSFontAttributeName rewrite through the original setter (no re-entry).
-static void SCNApplyLabelFont(UILabel *label, UIFont *font) {
-    if (label.attributedText.length > 0) {
-        NSMutableAttributedString *attr = [label.attributedText mutableCopy];
-        [attr addAttribute:NSFontAttributeName value:font range:NSMakeRange(0, attr.length)];
-        if (SCNOriginalLabelSetAttributedText != NULL) {
-            ((void (*)(id, SEL, NSAttributedString *))SCNOriginalLabelSetAttributedText)
-                (label, @selector(setAttributedText:), attr);
-        } else {
-            label.font = font;
-        }
-    } else {
-        label.font = font;
-    }
-}
-
-/// UIKit typography policy (both targets are 17pt):
-///   - credits values (right column, three names) -> Medium 17pt
-///   - top-level Settings list rows (boldSystem 17pt inside
-///     SettingsViewController) -> Medium 17pt
-/// Everything else keeps SideStore's original font. A point-size check exits
-/// first, then one set lookup / one fontName compare, so ordinary labels never
-/// reach process detection or the responder-chain walk.
-static void SCNNormalizeLabelFontIfNeeded(UILabel *label) {
-    if (!SCNEnabled || label == nil) return;
-    UIFont *font = label.font;
-    if (font == nil) return;
-    CGFloat size = font.pointSize;
-    if (size < 16.99 || size > 17.01) return;
-
-    NSString *text = label.text;
-    if (text.length == 0) text = label.attributedText.string;
-    if (text.length == 0) return;
-    BOOL creditsValue = [SCNCreditsValueTexts() containsObject:text];
-    if (!creditsValue && !SCNFontMatches(font, SCNBold17Font())) return;
-    if (!SCNIsSideStoreProcess()) return;
-
-    if (creditsValue || SCNIsSettingsController(SCNOwningViewController(label))) {
-        UIFont *medium = SCNMedium17Font();
-        if (medium != nil && !SCNLabelMatchesFont(label, medium)) SCNApplyLabelFont(label, medium);
-    }
-}
-
 static NSAttributedString *SCNTranslatedAttributed(NSAttributedString *input) {
     if (!SCNEnabled || input.length == 0) return input;
     NSString *plain = input.string;
@@ -770,64 +638,44 @@ static NSAttributedString *SCNTranslatedAttributed(NSAttributedString *input) {
 
 static inline NSString *SCNMaybeTranslate(NSString *text) {
     if (text.length == 0) return text;
-    return SCNBundleIsAllowed(nil) ? SCNTranslate(text) : text;
+    if (!SCNIsSideStoreProcess()) return text;
+    return SCNTranslate(text);
 }
 
 static inline NSAttributedString *SCNMaybeTranslateAttributed(NSAttributedString *text) {
     if (text.length == 0) return text;
-    return SCNBundleIsAllowed(nil) ? SCNTranslatedAttributed(text) : text;
+    if (!SCNIsSideStoreProcess()) return text;
+    return SCNTranslatedAttributed(text);
 }
 
 static void SCNHookLabelSetText(UILabel *self, SEL _cmd, NSString *text) {
-    if (SCNEnabled && SCNIsLiveContainerVersionOverlayText(text)) {
-        ((void (*)(id, SEL, NSString *))SCNOriginalLabelSetText)(self, _cmd, text);
-        SCNApplyVersionOverlayTransparency(self);
-        return;
-    }
     ((void (*)(id, SEL, NSString *))SCNOriginalLabelSetText)(self, _cmd, SCNMaybeTranslate(text));
-    SCNNormalizeLabelFontIfNeeded(self);
 }
 
 static void SCNHookLabelSetAttributedText(UILabel *self, SEL _cmd, NSAttributedString *text) {
-    if (SCNEnabled && SCNIsLiveContainerVersionOverlayText(text.string)) {
-        ((void (*)(id, SEL, NSAttributedString *))SCNOriginalLabelSetAttributedText)(self, _cmd, text);
-        SCNApplyVersionOverlayTransparency(self);
-        return;
-    }
     ((void (*)(id, SEL, NSAttributedString *))SCNOriginalLabelSetAttributedText)(self, _cmd, SCNMaybeTranslateAttributed(text));
-    SCNNormalizeLabelFontIfNeeded(self);
 }
 
 static void SCNHookLabelAwake(UILabel *self, SEL _cmd) {
     ((void (*)(id, SEL))SCNOriginalLabelAwake)(self, _cmd);
-    if (!SCNEnabled) return;
+    if (!SCNEnabled || !SCNIsSideStoreProcess()) return;
 
     NSAttributedString *attr = self.attributedText;
-    NSString *text = attr.length == 0 ? self.text : nil;
-    if (attr.length > 0) {
-        if (SCNIsLiveContainerVersionOverlayText(attr.string)) {
-            SCNApplyVersionOverlayTransparency(self);
-            return;
-        }
-    } else if (text.length > 0 && SCNIsLiveContainerVersionOverlayText(text)) {
-        SCNApplyVersionOverlayTransparency(self);
-        return;
-    }
-
-    if (!SCNBundleIsAllowed(nil)) return;
     if (attr.length > 0) {
         NSAttributedString *t = SCNTranslatedAttributed(attr);
         if (![t isEqualToAttributedString:attr]) self.attributedText = t;
-    } else if (text.length > 0) {
-        NSString *t = SCNTranslate(text);
-        if (t != text && ![t isEqualToString:text]) self.text = t;
+    } else {
+        NSString *text = self.text;
+        if (text.length > 0) {
+            NSString *t = SCNTranslate(text);
+            if (t != text && ![t isEqualToString:text]) self.text = t;
+        }
     }
-    SCNNormalizeLabelFontIfNeeded(self);
 }
 
 static void SCNHookCellAwake(UITableViewCell *self, SEL _cmd) {
     ((void (*)(id, SEL))SCNOriginalCellAwake)(self, _cmd);
-    if (SCNEnabled && SCNBundleIsAllowed(nil)) {
+    if (SCNEnabled && SCNIsSideStoreProcess()) {
         SCNLocalizeViewTree(self.contentView);
     }
 }
@@ -885,22 +733,17 @@ static void SCNLocalizeViewTree(UIView *view) {
     if (view == nil) return;
     if ([view isKindOfClass:[UILabel class]]) {
         UILabel *lbl = (UILabel *)view;
-        if (lbl.attributedText.length > 0) {
-            if (SCNIsLiveContainerVersionOverlayText(lbl.attributedText.string)) {
-                SCNApplyVersionOverlayTransparency(lbl);
-                return;
+        NSAttributedString *attr = lbl.attributedText;
+        if (attr.length > 0) {
+            NSAttributedString *t = SCNTranslatedAttributed(attr);
+            if (![t isEqualToAttributedString:attr]) lbl.attributedText = t;
+        } else {
+            NSString *text = lbl.text;
+            if (text.length > 0) {
+                NSString *t = SCNTranslate(text);
+                if (t != text && ![t isEqualToString:text]) lbl.text = t;
             }
-            NSAttributedString *t = SCNTranslatedAttributed(lbl.attributedText);
-            if (![t isEqualToAttributedString:lbl.attributedText]) lbl.attributedText = t;
-        } else if (lbl.text.length > 0) {
-            if (SCNIsLiveContainerVersionOverlayText(lbl.text)) {
-                SCNApplyVersionOverlayTransparency(lbl);
-                return;
-            }
-            NSString *t = SCNTranslate(lbl.text);
-            if (t != lbl.text && ![t isEqualToString:lbl.text]) lbl.text = t;
         }
-        SCNNormalizeLabelFontIfNeeded(lbl);
     } else if ([view isKindOfClass:[UIButton class]]) {
         UIButton *btn = (UIButton *)view;
         NSString *cur = [btn titleForState:UIControlStateNormal];
@@ -942,23 +785,27 @@ static void SCNLocalizeViewTree(UIView *view) {
 }
 
 static void SCNHookViewWillAppear(UIViewController *self, SEL _cmd, BOOL animated) {
-    BOOL allowed = SCNEnabled && SCNBundleIsAllowed(nil);
-    if (allowed) {
-        // Translate titles before the controller's own viewWillAppear so the
-        // navigation bar / tab bar layout pass sees the final text.
-        NSString *navTitle = self.navigationItem.title;
-        if (navTitle.length > 0) {
-            NSString *t = SCNTranslate(navTitle);
-            if (t != navTitle && ![t isEqualToString:navTitle]) self.navigationItem.title = t;
-        }
-        NSString *tabTitle = self.tabBarItem.title;
-        if (tabTitle.length > 0) {
-            NSString *t = SCNTranslate(tabTitle);
-            if (t != tabTitle && ![t isEqualToString:tabTitle]) self.tabBarItem.title = t;
-        }
-    }
     ((void (*)(id, SEL, BOOL))SCNOriginalViewWillAppear)(self, _cmd, animated);
-    if (!allowed || !self.isViewLoaded) return;
+    if (!SCNEnabled || !SCNIsSideStoreProcess()) return;
+
+    NSString *navTitle = self.navigationItem.title;
+    if (navTitle.length > 0) {
+        NSString *t = SCNTranslate(navTitle);
+        if (t != navTitle && ![t isEqualToString:navTitle]) self.navigationItem.title = t;
+    }
+    NSString *tabTitle = self.tabBarItem.title;
+    if (tabTitle.length > 0) {
+        NSString *t = SCNTranslate(tabTitle);
+        if (t != tabTitle && ![t isEqualToString:tabTitle]) self.tabBarItem.title = t;
+    }
+
+    // Sweep the view tree once per controller: every later text change goes
+    // through the hooked setters, so repeated appearances stay cheap.
+    static char SCNViewTreeSweptKey;
+    if (objc_getAssociatedObject(self, &SCNViewTreeSweptKey) != nil) return;
+    if (!self.isViewLoaded) return;
+    objc_setAssociatedObject(self, &SCNViewTreeSweptKey, @YES,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     SCNLocalizeViewTree(self.view);
 }
 
@@ -991,15 +838,6 @@ static NSString *SCNLaunchHomePath(void) {
     return SCNLaunchHome;
 }
 
-/// True when this process was started by main.c's preload loop: at that point
-/// neither LC_HOME_PATH (set in LiveContainerMain) nor LC_TWEAKS_FOLDER_ROOT
-/// (set by LCBootstrap before TweakLoader) exists yet, while the combined app's
-/// SideStoreApp.framework is already bundled next to the host executable.
-static BOOL SCNDetectPreloadedBeforeLC(void) {
-    if (getenv("LC_HOME_PATH") != NULL || getenv("LC_TWEAKS_FOLDER_ROOT") != NULL) return NO;
-    return SCNDetectBuiltinSideStore();
-}
-
 /// Adds this dylib's absolute path to `<home>/Library/preloadLibraries.txt`
 /// unless it is already listed. Only the built-in SideStore context uses it.
 static void SCNWritePreloadEntry(NSString *home) {
@@ -1028,36 +866,42 @@ static void SCNWritePreloadEntry(NSString *home) {
     }
 }
 
-/// Host-side seeding (LC_HOME_PATH present): queue immediately so the next
-/// classic relaunch preloads this dylib.
-static void SCNEnsurePreloadInLiveContainer(void) {
-    // main.c always reads $HOME/Library/preloadLibraries.txt from the launch
-    // HOME, so use the captured value rather than the later LC_HOME_PATH.
-    SCNWritePreloadEntry(SCNLaunchHomePath());
+/// Background serial queue for preloadLibraries.txt bookkeeping, so neither
+/// the host launch nor the guest launch blocks its main thread on disk I/O.
+static dispatch_queue_t SCNPreloadQueue(void) {
+    static dispatch_queue_t queue;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        dispatch_queue_attr_t attr =
+            dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0);
+        queue = dispatch_queue_create("com.sidestorecn.preload", attr);
+    });
+    return queue;
 }
 
 /// Re-arms the preload entry once main.c has finished and removed the file.
 /// When this dylib is started from preloadLibraries.txt its constructor runs
 /// inside main.c's dlopen loop, so a synchronous write would be deleted right
-/// after; dispatching to the main queue lets main.c finish first, then writes
-/// the entry for the next launch. This keeps the module queued for every
+/// after; hopping through the main queue lets main.c finish first, then the
+/// read/write runs on SCNPreloadQueue. This keeps the module queued for every
 /// subsequent launch (host or built-in SideStore), so the first entry into the
 /// built-in SideStore is localized instead of needing a second entry.
 static void SCNSchedulePreloadRearm(void) {
     if (!SCNBuiltinSideStoreContext) return;
     NSString *launchHome = SCNLaunchHomePath();
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (SCNEnabled && SCNBuiltinSideStoreContext) {
-            SCNWritePreloadEntry(launchHome);
-        }
+        dispatch_async(SCNPreloadQueue(), ^{
+            if (SCNEnabled) SCNWritePreloadEntry(launchHome);
+        });
     });
 }
 
 /// LiveContainer's classic launch path restarts itself; make sure the preload
 /// entry exists right before that happens (covers first launch and any
-/// external removal of the file).
+/// external removal of the file). When the entry is already present this is a
+/// single small read that returns without writing.
 static BOOL SCNHookClassicLaunch(id self, SEL _cmd, NSUInteger classicMode) {
-    SCNEnsurePreloadInLiveContainer();
+    if (SCNBuiltinSideStoreContext) SCNWritePreloadEntry(SCNLaunchHomePath());
     if (SCNOriginalClassicLaunch != NULL) {
         return ((BOOL (*)(id, SEL, NSUInteger))SCNOriginalClassicLaunch)(self, _cmd, classicMode);
     }
@@ -1070,10 +914,12 @@ __attribute__((constructor))
 static void SCNBootstrap(void) {
     // Capture the launch HOME before LiveContainer rewrites it for a guest.
     SCNLaunchHomePath();
-    if (SCNDetectPreloadedBeforeLC()) {
+    SCNBuiltinSideStoreContext = SCNDetectBuiltinSideStore();
+    if (getenv("LC_HOME_PATH") == NULL && getenv("LC_TWEAKS_FOLDER_ROOT") == NULL &&
+        SCNBuiltinSideStoreContext) {
         SCNPreloadedBeforeLC = YES;
     }
-    SCNInitializeDictionary();
+    if (SCNComputeSideStoreProcess()) SCNGuestActive = YES;
 
     SCNReplaceMethod([NSBundle class],
                     @selector(localizedStringForKey:value:table:),
@@ -1113,14 +959,16 @@ static void SCNBootstrap(void) {
         }
     }
 
-    if (getenv("LC_HOME_PATH") != NULL && SCNBuiltinSideStoreContext && !SCNMainBundleIsSideStore()) {
-        // Running inside the LiveContainer host process (TweakLoader add-on
-        // context). Queue ourselves so the next classic-mode relaunch that opens
-        // the built-in SideStore starts with this dylib preloaded.
-        SCNEnsurePreloadInLiveContainer();
-    }
-    // Keep the preload entry alive across launches (see SCNSchedulePreloadRearm).
+    // Everything that touches disk or parses JSON is deferred: the constructor
+    // only captures state, installs hooks and kicks off background work.
+    // SCNSchedulePreloadRearm keeps the preload entry alive across launches (it
+    // seeds the host and re-arms after main.c consumed/deleted the file).
     SCNSchedulePreloadRearm();
+    if (SCNGuestActive || SCNBuiltinSideStoreContext) {
+        dispatch_async(SCNPreloadQueue(), ^{
+            SCNInitializeDictionary();
+        });
+    }
 
     NSLog(@"[SideStoreCN] Hooks armed (build=%s); preloaded=%d builtinSideStore=%d",
           SCNBuildTag, SCNPreloadedBeforeLC, SCNBuiltinSideStoreContext);
