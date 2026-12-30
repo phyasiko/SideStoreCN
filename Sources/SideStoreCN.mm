@@ -793,7 +793,7 @@ static BOOL SCNControllerInsideSettingsStack(UIViewController *vc, int depth) {
     // SideStore keeps LaunchViewController as the window's root and embeds the
     // TabBarController as a child instead of replacing rootViewController.
     // Walk embedded children so the Settings stack is still reachable.
-    for (UIViewController *child in vc.children) {
+    for (UIViewController *child in vc.childViewControllers) {
         if (child != vc && SCNControllerInsideSettingsStack(child, depth + 1)) return YES;
     }
     return NO;
