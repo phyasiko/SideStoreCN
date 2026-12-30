@@ -6,7 +6,7 @@
 
 [![iOS](https://img.shields.io/badge/iOS-15%2B-000000?style=flat-square&logo=apple&logoColor=white)](https://github.com/phyasiko/SideStoreCN)
 [![Arch](https://img.shields.io/badge/Arch-arm64-2f81f7?style=flat-square)](https://github.com/phyasiko/SideStoreCN)
-[![Version](https://img.shields.io/badge/version-1.3.3-2ea44f?style=flat-square)](https://github.com/phyasiko/SideStoreCN/releases)
+[![Version](https://img.shields.io/badge/version-1.3.4-2ea44f?style=flat-square)](https://github.com/phyasiko/SideStoreCN/releases)
 [![Entries](https://img.shields.io/badge/%E8%AF%8D%E5%BA%93-2%2C045%20%E6%9D%A1-8957e5?style=flat-square)](https://github.com/phyasiko/SideStoreCN)
 
 </div>
@@ -36,7 +36,7 @@ SideStore 界面完整简体中文化；字体处理只作用于设置界面，�
 ## 状态与排查
 
 - 状态文件：`<LC_HOME_PATH>/Documents/SideStoreCN/status.json`（`schemaVersion=5`），含 `buildTag`、`status`、`source`、`translationCount`、`preloadedBeforeLC`、`classicLaunchHookInstalled`、`sideStoreContext`、`sideStoreProcess`、`swiftUITextBridgeHit`、`swiftUIFontBridgeHit`、`checkedAt`。
-- 日志：Console 过滤 `[SideStoreCN]`，启动日志含 `build=1.3.3`。
+- 日志：Console 过滤 `[SideStoreCN]`，启动日志含 `build=1.3.4`。
 - `sideStoreProcess=false` 且 `checkedAt` 不更新：模块未注入 SideStore 进程，请检查路径与插件开关，并确认已重开过 LiveContainer。
 
 ## 构建

@@ -22,7 +22,7 @@
 //      translated.
 //    - The external JSON dictionary is schema-validated; non-string entries
 //      from a hand-edited file can never reach the lookup table.
-//    - v1.3.3 translates every screen and applies typography only inside
+//    - v1.3.4 translates every screen and applies typography only inside
 //      Settings: the UIKit settings rows and credits values use 17pt Medium,
 //      and SwiftUI settings sub-pages soften 15-18pt semibold/bold and
 //      .headline to Medium through a gate that checks the topmost controller
@@ -71,7 +71,7 @@ static BOOL SCNExternalJSONFound = NO;
 static const NSUInteger SCNSwiftUITextBridgeVersion = 3;
 static const NSUInteger SCNMaxExternalJSONBytes = 8 * 1024 * 1024;
 /// Must match VERSION; written to status.json so diagnostics identify the build.
-static const char SCNBuildTag[] = "1.3.3";
+static const char SCNBuildTag[] = "1.3.4";
 
 /// Per-thread recursion guards for the two localization layers.
 static thread_local int SCNBundleHookDepth = 0;
@@ -619,14 +619,20 @@ static CFStringRef SCNHookCFBundleCopyLocalizedString(CFBundleRef bundle,
     if (!SCNCFBundleIsAllowed(bundle)) return orig;
 
     NSString *result = (__bridge NSString *)orig;
+    NSString *translated = nil;
     if (result.length > 0) {
         NSString *t = SCNTranslate(result);
-        if (t != result && ![t isEqualToString:result]) return (CFStringRef)CFBridgingRetain(t);
+        if (t != result && ![t isEqualToString:result]) translated = t;
     }
-    if (key != NULL) {
+    if (translated == nil && key != NULL) {
         NSString *k = (__bridge NSString *)key;
         NSString *t = SCNTranslate(k);
-        if (t != k && ![t isEqualToString:k]) return (CFStringRef)CFBridgingRetain(t);
+        if (t != k && ![t isEqualToString:k]) translated = t;
+    }
+    if (translated != nil) {
+        CFStringRef out = (CFStringRef)CFBridgingRetain(translated);
+        CFRelease(orig);
+        return out;
     }
     return orig;
 }
@@ -677,15 +683,6 @@ static UIFont *SCNMedium17Font(void) {
         font = [UIFont systemFontOfSize:17 weight:UIFontWeightMedium];
     });
     return font;
-}
-
-/// True when `font` is the default bold system font at the settings-list row
-/// size (17pt). Other bold sizes (navigation titles, headers) are left alone.
-static BOOL SCNIsBoldSystem17Font(UIFont *font) {
-    if (font == nil) return NO;
-    CGFloat size = font.pointSize;
-    if (size < 16.99 || size > 17.01) return NO;
-    return SCNFontMatches(font, SCNBold17Font());
 }
 
 static UIViewController *SCNOwningViewController(UIView *view) {
@@ -886,7 +883,7 @@ static void SCNHookLabelAwake(UILabel *self, SEL _cmd) {
     NSAttributedString *attr = self.attributedText;
     if (attr.length > 0) {
         NSAttributedString *t = SCNTranslatedAttributed(attr);
-        if (![t isEqualToAttributedString:attr]) self.attributedText = t;
+        if (t != attr) self.attributedText = t;
     } else {
         NSString *text = self.text;
         if (text.length > 0) {
@@ -960,7 +957,7 @@ static void SCNLocalizeViewTree(UIView *view) {
         NSAttributedString *attr = lbl.attributedText;
         if (attr.length > 0) {
             NSAttributedString *t = SCNTranslatedAttributed(attr);
-            if (![t isEqualToAttributedString:attr]) lbl.attributedText = t;
+            if (t != attr) lbl.attributedText = t;
         } else {
             NSString *text = lbl.text;
             if (text.length > 0) {
@@ -979,7 +976,7 @@ static void SCNLocalizeViewTree(UIView *view) {
         NSAttributedString *attr = [btn attributedTitleForState:UIControlStateNormal];
         if (attr.length > 0) {
             NSAttributedString *t = SCNTranslatedAttributed(attr);
-            if (![t isEqualToAttributedString:attr]) [btn setAttributedTitle:t forState:UIControlStateNormal];
+            if (t != attr) [btn setAttributedTitle:t forState:UIControlStateNormal];
         }
     } else if ([view isKindOfClass:[UITextField class]]) {
         UITextField *field = (UITextField *)view;

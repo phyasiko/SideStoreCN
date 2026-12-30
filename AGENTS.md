@@ -1,6 +1,6 @@
 # AGENTS.md — SideStoreCN 交接说明
 
-> 最后更新：v1.3.3（2026-12-30）。修改代码后同步此文件与 `VERSION`。
+> 最后更新：v1.3.4（2026-12-30）。修改代码后同步此文件与 `VERSION`。
 
 ## 1. 项目是什么
 
@@ -35,7 +35,7 @@ LiveContainer「二合一」内置 SideStore 的简体中文翻译 dylib（`phya
 
 ## 6. 状态与验证
 
-- `status.json`（`schemaVersion=5`）：`buildTag`（=VERSION）、`preloadedBeforeLC`、`classicLaunchHookInstalled`、`sideStoreContext`、`sideStoreProcess`、`swiftUITextBridgeHit`、`swiftUIFontBridgeHit`、`checkedAt` 等。Console 过滤 `[SideStoreCN]`，启动日志带 `build=1.3.3`。
+- `status.json`（`schemaVersion=5`）：`buildTag`（=VERSION）、`preloadedBeforeLC`、`classicLaunchHookInstalled`、`sideStoreContext`、`sideStoreProcess`、`swiftUITextBridgeHit`、`swiftUIFontBridgeHit`、`checkedAt` 等。Console 过滤 `[SideStoreCN]`，启动日志带 `build=1.3.4`。
 - 本机无 clang/Xcode：推送前运行 `python3 scripts/check.py`（CI 同一脚本），并人工检查括号平衡与 `switch` case 冒号。
 - 推送/编译只在用户明确要求时执行；`build-macos-26-intel.yml` 为手动触发，`build-macos-15-intel.yml` 推送自动触发；Release 标签 `build-15intel-<n>` / `build-26intel-<n>`。
 - PAT 存于项目资产 `WBDMTKotYuJl`，下载到临时目录校验 `gh api user`（login=phyasiko、id=67096561），凭据仅在命令内使用、用后删除；`git push` 被代理阻断，使用 Git Data API（blobs→tree→commit→PATCH refs/heads/main）。
