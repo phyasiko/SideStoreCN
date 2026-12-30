@@ -11,7 +11,7 @@ LiveContainer「二合一」内置 SideStore 的简体中文翻译 dylib（`phya
 - `Sources/SideStoreCN.mm`：注入、预加载、词典、状态、UIKit / CoreFoundation 翻译钩子、设置字体处理、SwiftUI 字重门控。
 - `Sources/SwiftUITextBridge.swift`：SwiftUI `Text` / `LocalizedStringKey` 文本包装与 `Font.system` / `Font.headline` 字重包装；`Sources/SwiftUIImports.m` 仅对 `SideStoreApp.framework` 重绑定 3 个文本导入与 3 个字体工厂导入；`Sources/SCNSwiftUIBridge.h` 为其 C ABI。
 - `Resources/zh-Hans.json` / `zh-Hans.min.json`：2,045 条词库，构建期内嵌 `__TEXT,__scn_json`。
-- `scripts/build.sh`、`scripts/check.py`、`.github/workflows/build-macos-{15,26}-intel.yml`、`VERSION`、`README.md`。
+- `scripts/build.sh`、`scripts/check.py`、`scripts/verify_dylib.py`、`.github/workflows/build-macos-{15,26}-intel.yml`、`VERSION`、`README.md`、`LICENSE`。
 - 参考源码在本工作区上层：`ref/LiveContainer*`、`ref/ss_src/SideStore-develop`、`ref/LauraTV`（原始 SideStoreTranslator 模块）。
 
 ## 3. 加载与注入（关键）
@@ -38,7 +38,7 @@ LiveContainer「二合一」内置 SideStore 的简体中文翻译 dylib（`phya
 - `status.json`（`schemaVersion=5`）：`buildTag`（=VERSION）、`preloadedBeforeLC`、`classicLaunchHookInstalled`、`sideStoreContext`、`sideStoreProcess`、`swiftUITextBridgeHit`、`swiftUIFontBridgeHit`、`checkedAt` 等。Console 过滤 `[SideStoreCN]`，启动日志带 `build=1.3.4`。
 - 本机无 clang/Xcode：推送前运行 `python3 scripts/check.py`（CI 同一脚本），并人工检查括号平衡与 `switch` case 冒号。
 - 推送/编译只在用户明确要求时执行；`build-macos-26-intel.yml` 为手动触发，`build-macos-15-intel.yml` 推送自动触发；Release 标签 `build-15intel-<n>` / `build-26intel-<n>`。
-- PAT 存于项目资产 `WBDMTKotYuJl`，下载到临时目录校验 `gh api user`（login=phyasiko、id=67096561），凭据仅在命令内使用、用后删除；`git push` 被代理阻断，使用 Git Data API（blobs→tree→commit→PATCH refs/heads/main）。
+- 凭据只放在本机环境变量或 CI Secrets 中，禁止写入仓库文件、脚本、文档、提交信息或项目资产；若曾暴露，立即到 GitHub Settings 撤销并轮换。`git push` 被代理阻断时使用 Git Data API（blobs→tree→commit→PATCH refs/heads/main）。
 
 ## 7. 历史教训（不要重犯）
 

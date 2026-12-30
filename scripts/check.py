@@ -4,6 +4,7 @@ import json
 import os
 import re
 import sys
+import urllib.parse
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 os.chdir(ROOT)
@@ -32,6 +33,7 @@ wf26 = read(".github/workflows/build-macos-26-intel.yml")
 swift = read("Sources/SwiftUITextBridge.swift")
 imports = read("Sources/SwiftUIImports.m")
 header = read("Sources/SCNSwiftUIBridge.h")
+verify_py = read("scripts/verify_dylib.py")
 
 check("VERSION format", re.fullmatch(r"\d+\.\d+\.\d+", version) is not None, version)
 check("README badge matches VERSION", ("version-%s-2ea44f" % version) in readme)
@@ -41,11 +43,22 @@ check("AGENTS mentions build log tag", ("build=%s" % version) in agents)
 check("SCNBuildTag matches VERSION",
       re.search(r'SCNBuildTag\[\]\s*=\s*"%s"' % re.escape(version), mm) is not None)
 
-full = json.load(open("Resources/zh-Hans.json", encoding="utf-8"))
-mini = json.load(open("Resources/zh-Hans.min.json", encoding="utf-8"))
+with open("Resources/zh-Hans.json", encoding="utf-8") as f:
+    full = json.load(f)
+with open("Resources/zh-Hans.min.json", encoding="utf-8") as f:
+    mini = json.load(f)
+entry_count = len(full["translations"])
 check("zh-Hans dictionaries identical", full.get("translations") == mini.get("translations"))
-check("dictionary entry count is 2045", len(full["translations"]) == 2045,
-      len(full["translations"]))
+check("dictionary is non-empty", entry_count > 0, entry_count)
+# Single source of truth for the count is the dictionary itself; the README badge
+# and the feature table must both agree with it.
+badge = re.search(r"-([0-9A-Za-z%]+)-8957e5", readme)
+badge_digits = re.match(r"[\d,]+", urllib.parse.unquote(badge.group(1))) if badge else None
+badge_count = int(badge_digits.group(0).replace(",", "")) if badge_digits else -1
+check("README badge count matches dictionary", badge_count == entry_count,
+      "badge=%s dict=%s" % (badge_count, entry_count))
+check("README feature table count matches dictionary",
+      ("内置 %s 条译文" % format(entry_count, ",")) in readme, entry_count)
 
 # --- runtime scope: translation only + lean hot paths ---
 for marker in ["SCNStatusQueue", "SCNScheduleStatusRefresh", "SCNWritePreloadEntry",
@@ -160,16 +173,23 @@ for selector in ["@selector(setFont:)", "@selector(viewDidAppear:)", "@selector(
     check("removed hook absent: " + selector, selector not in mm)
 check("no diag.json file write", '@"diag.json"' not in mm)
 
-# Export symbols expected by build.sh and both workflows.
+# Export symbols expected by verify_dylib.py (called by build.sh and both workflows).
 expected_syms = ["_SCNTranslateSwiftUIText", "_SCNNotifySwiftUIFontBridge", "_SCNSwiftFontSystem"]
 banned_syms = ["_SCNTranslateSwiftUIKey", "_SCNRegisterSwiftUICallback", "_SCNDiagRecord"]
+check("build.sh calls verify_dylib.py", "scripts/verify_dylib.py" in build_sh)
 for sym in expected_syms:
-    check("build.sh checks " + sym, sym in build_sh)
-    check("15-intel workflow checks " + sym, sym in wf15)
-    check("26-intel workflow checks " + sym, sym in wf26)
+    check("verify_dylib.py checks " + sym, sym in verify_py)
+    check("15-intel workflow calls verify_dylib.py",
+          "scripts/verify_dylib.py" in wf15 and "verify_dylib.py" in wf15.split("name: Verify")[-1])
+    check("26-intel workflow calls verify_dylib.py",
+          "scripts/verify_dylib.py" in wf26 and "verify_dylib.py" in wf26.split("name: Verify")[-1])
 for sym in banned_syms:
     check("banned symbol gone from sources: " + sym,
-          all(sym not in t for t in (mm, swift, imports, header)))
+          all(sym not in t for t in (mm, swift, imports, header, verify_py)))
+check("release notes count is computed from dictionary",
+      all('COUNT="$(python3 -c' in wf and "内置 2045 条" not in wf for wf in (wf15, wf26)))
+check("font gate checks main thread",
+      "if (![NSThread isMainThread]) return NO;" in mm)
 
 # CI wiring.
 for name, wf in (("15-intel", wf15), ("26-intel", wf26)):

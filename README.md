@@ -8,6 +8,7 @@
 [![Arch](https://img.shields.io/badge/Arch-arm64-2f81f7?style=flat-square)](https://github.com/phyasiko/SideStoreCN)
 [![Version](https://img.shields.io/badge/version-1.3.4-2ea44f?style=flat-square)](https://github.com/phyasiko/SideStoreCN/releases)
 [![Entries](https://img.shields.io/badge/%E8%AF%8D%E5%BA%93-2%2C045%20%E6%9D%A1-8957e5?style=flat-square)](https://github.com/phyasiko/SideStoreCN)
+[![License](https://img.shields.io/badge/license-MIT-2ea44f?style=flat-square)](LICENSE)
 
 </div>
 
@@ -52,7 +53,7 @@ SideStore 界面完整简体中文化；字体处理只作用于设置界面，�
 | `Sources/SwiftUIImports.m` | 仅对 `SideStoreApp.framework` 重绑定 SwiftUI 文本导入与字体工厂 |
 | `Sources/SCNSwiftUIBridge.h` | Swift 与 Objective-C++ 的 C ABI |
 | `Resources/zh-Hans.json` / `zh-Hans.min.json` | 完整词库 / 构建期内嵌词库 |
-| `scripts/build.sh`、`scripts/check.py` | 编译、内嵌、签名；静态不变量检查 |
+| `scripts/build.sh`、`scripts/check.py`、`scripts/verify_dylib.py` | 编译、内嵌、签名；静态不变量检查；产物校验（`__scn_json` 段与导出符号） |
 | `.github/workflows/` | 按 runner 拆分的两份工作流 |
 
 ## 已知限制

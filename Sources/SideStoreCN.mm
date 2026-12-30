@@ -790,7 +790,7 @@ static BOOL SCNControllerInsideSettingsStack(UIViewController *vc, int depth) {
     // SideStore keeps LaunchViewController as the window's root and embeds the
     // TabBarController as a child instead of replacing rootViewController.
     // Walk embedded children so the Settings stack is still reachable.
-    for (UIViewController *child in vc.childViewControllers) {
+    for (UIViewController *child in vc.children) {
         if (child != vc && SCNControllerInsideSettingsStack(child, depth + 1)) return YES;
     }
     return NO;
@@ -820,6 +820,8 @@ static BOOL SCNWindowStackInSettings(UIWindow *window) {
 /// everywhere else. Result is cached for 50 ms so repeated body evaluations
 /// stay cheap.
 extern "C" BOOL SCNShouldSoftenSwiftUIFont(void) {
+    // UIKit 的窗口/控制器查询只能在主线程进行；非主线程直接按「不改字体」处理。
+    if (![NSThread isMainThread]) return NO;
     if (!SCNEnabled || !SCNIsSideStoreProcess()) return NO;
     static CFAbsoluteTime lastCheck = 0;
     static BOOL lastAnswer = NO;

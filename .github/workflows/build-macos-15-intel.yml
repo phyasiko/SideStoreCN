@@ -48,36 +48,7 @@ jobs:
           test "$ARCHS" = "arm64"
           codesign --verify --strict --verbose=2 dist/SideStoreCN.dylib
           ( cd dist && shasum -a 256 -c SHA256SUMS.txt )
-          SYMS="$(nm -gU dist/SideStoreCN.dylib)"
-          printf '%s\n' "$SYMS" | grep -q "_SCNTranslateSwiftUIText"
-          printf '%s\n' "$SYMS" | grep -q "_SCNNotifySwiftUIFontBridge"
-          printf '%s\n' "$SYMS" | grep -q "_SCNSwiftFontSystem"
-          python3 - <<'PY'
-          import json, struct
-
-          data = open("dist/SideStoreCN.dylib", "rb").read()
-          expected = len(json.load(open("Resources/zh-Hans.min.json", encoding="utf-8"))["translations"])
-          _, _, _, _, ncmds, _, _, _ = struct.unpack_from("<IIIIIIII", data, 0)
-          off = 32
-          found = False
-          for _ in range(ncmds):
-              cmd, cmdsize = struct.unpack_from("<II", data, off)
-              if cmd == 0x19:
-                  nsects = struct.unpack_from("<I", data, off + 64)[0]
-                  so = off + 72
-                  for _ in range(nsects):
-                      if data[so:so + 16].split(b"\0", 1)[0] == b"__scn_json":
-                          size = struct.unpack_from("<Q", data, so + 40)[0]
-                          foff = struct.unpack_from("<I", data, so + 48)[0]
-                          parsed = json.loads(data[foff:foff + size].rstrip(b"\0").decode("utf-8"))
-                          count = len(parsed["translations"])
-                          assert count == expected, (count, expected)
-                          found = True
-                      so += 80
-              off += cmdsize
-          assert found, "missing __TEXT,__scn_json"
-          print("VERIFY OK: arm64, ad-hoc signed, valid SHA256SUMS, embedded __scn_json with %d translations" % expected)
-          PY
+          python3 scripts/verify_dylib.py dist/SideStoreCN.dylib Resources/zh-Hans.min.json
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
@@ -113,7 +84,8 @@ jobs:
           TAG="build-15intel-${RUN_NUM}"
           TITLE="SideStoreCN v${VERSION} (Build ${RUN_NUM} · macos-15-intel)"
           NOTES=$'版本 v'"${VERSION}"$' · Build '"${RUN_NUM}"$' · runner macos-15-intel · commit '"${TARGET_SHA:0:7}"$'\n'
-          NOTES+=$'arm64 / iOS 15+，内置 2045 条简体中文翻译。适配 LiveContainer 二合一：将固定文件名 SideStoreCN.dylib 放入 Documents/Tweaks/UIAddOns/。本版完整翻译 SideStore，并在设置界面应用 17pt Medium：设置列表行、致谢右侧三个名称（SideStore 团队 / Fabian / Chris）以及设置内 SwiftUI 二级、三级子页；其余页面保持原生字体。不处理版本水印；保留预加载项自动续写与启动/热路径优化。'
+          COUNT="$(python3 -c 'import json; print(len(json.load(open("Resources/zh-Hans.min.json", encoding="utf-8"))["translations"]))')"
+          NOTES+=$'arm64 / iOS 15+，内置 '"${COUNT}"$' 条简体中文翻译。适配 LiveContainer 二合一：将固定文件名 SideStoreCN.dylib 放入 Documents/Tweaks/UIAddOns/。本版完整翻译 SideStore，并在设置界面应用 17pt Medium：设置列表行、致谢右侧三个名称（SideStore 团队 / Fabian / Chris）以及设置内 SwiftUI 二级、三级子页；其余页面保持原生字体。不处理版本水印；保留预加载项自动续写与启动/热路径优化。'
           RELEASE_DIR="${RUNNER_TEMP}/sidestorecn-release"
           mkdir -p "$RELEASE_DIR"
           cp dist/SideStoreCN.dylib "$RELEASE_DIR/SideStoreCN.dylib"

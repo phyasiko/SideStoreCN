@@ -91,45 +91,7 @@ codesign --verify --strict --verbose=2 "$OUT_DYLIB"
 file "$OUT_DYLIB"
 xcrun lipo -archs "$OUT_DYLIB"
 
-python3 - "$OUT_DYLIB" Resources/zh-Hans.min.json <<'PY'
-import json, os, struct, sys
-
-dylib, json_path = sys.argv[1], sys.argv[2]
-expected_bytes = os.path.getsize(json_path)
-expected_entries = len(json.load(open(json_path, encoding="utf-8"))["translations"])
-data = open(dylib, "rb").read()
-magic = struct.unpack_from("<I", data, 0)[0]
-assert magic == 0xFEEDFACF, hex(magic)
-_, _, _, _, ncmds, _, _, _ = struct.unpack_from("<IIIIIIII", data, 0)
-off = 32
-found = False
-for _ in range(ncmds):
-    cmd, cmdsize = struct.unpack_from("<II", data, off)
-    if cmd == 0x19:  # LC_SEGMENT_64
-        nsects = struct.unpack_from("<I", data, off + 64)[0]
-        so = off + 72
-        for _ in range(nsects):
-            sectname = data[so:so + 16].split(b"\0", 1)[0].decode("ascii", "replace")
-            if sectname == "__scn_json":
-                size = struct.unpack_from("<Q", data, so + 40)[0]
-                foff = struct.unpack_from("<I", data, so + 48)[0]
-                assert size >= expected_bytes, (size, expected_bytes)
-                blob = data[foff:foff + size].rstrip(b"\0")
-                parsed = json.loads(blob.decode("utf-8"))
-                translations = parsed.get("translations", {})
-                assert len(translations) == expected_entries, (len(translations), expected_entries)
-                assert all(isinstance(k, str) and isinstance(v, str) for k, v in translations.items())
-                found = True
-            so += 80
-    off += cmdsize
-assert found, "missing __TEXT,__scn_json section"
-print("EMBED OK: __scn_json section carries %d translations (%d bytes)" % (expected_entries, expected_bytes))
-PY
-
-SYMS="$(nm -gU "$OUT_DYLIB")"
-printf '%s\n' "$SYMS" | grep -q "_SCNTranslateSwiftUIText"
-printf '%s\n' "$SYMS" | grep -q "_SCNNotifySwiftUIFontBridge"
-printf '%s\n' "$SYMS" | grep -q "_SCNSwiftFontSystem"
+python3 scripts/verify_dylib.py "$OUT_DYLIB" Resources/zh-Hans.min.json
 
 cp "$OUT_DYLIB" "$DIST_DYLIB"
 (
