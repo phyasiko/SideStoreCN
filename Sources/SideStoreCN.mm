@@ -22,11 +22,11 @@
 //      translated.
 //    - The external JSON dictionary is schema-validated; non-string entries
 //      from a hand-edited file can never reach the lookup table.
-//    - v1.3.2 translates every screen and applies typography only inside
+//    - v1.3.3 translates every screen and applies typography only inside
 //      Settings: the UIKit settings rows and credits values use 17pt Medium,
 //      and SwiftUI settings sub-pages soften 15-18pt semibold/bold and
 //      .headline to Medium through a gate that checks the topmost controller
-//      belongs to the settings navigation stack. No watermark manipulation.
+//      belongs to the settings navigation stack (including children embedded under LaunchViewController). No watermark manipulation.
 //      The constructor performs no disk I/O and no JSON parsing (dictionary
 //      loads lazily, pre-warmed in the background), hooks exit on a single
 //      volatile flag in the SideStore guest, already-localized CJK text is
@@ -71,7 +71,7 @@ static BOOL SCNExternalJSONFound = NO;
 static const NSUInteger SCNSwiftUITextBridgeVersion = 3;
 static const NSUInteger SCNMaxExternalJSONBytes = 8 * 1024 * 1024;
 /// Must match VERSION; written to status.json so diagnostics identify the build.
-static const char SCNBuildTag[] = "1.3.2";
+static const char SCNBuildTag[] = "1.3.3";
 
 /// Per-thread recursion guards for the two localization layers.
 static thread_local int SCNBundleHookDepth = 0;
@@ -790,6 +790,12 @@ static BOOL SCNControllerInsideSettingsStack(UIViewController *vc, int depth) {
     UIViewController *parent = vc.parentViewController;
     if (parent != nil && parent != vc && parent != nav &&
         SCNControllerInsideSettingsStack(parent, depth + 1)) return YES;
+    // SideStore keeps LaunchViewController as the window's root and embeds the
+    // TabBarController as a child instead of replacing rootViewController.
+    // Walk embedded children so the Settings stack is still reachable.
+    for (UIViewController *child in vc.children) {
+        if (child != vc && SCNControllerInsideSettingsStack(child, depth + 1)) return YES;
+    }
     return NO;
 }
 
