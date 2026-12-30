@@ -1,6 +1,6 @@
 # AGENTS.md — SideStoreCN 交接说明
 
-> 最后更新：v1.3.4（2026-12-30）。修改代码后同步此文件与 `VERSION`。
+> 最后更新：v1.3.5（2026-12-30）。修改代码后同步此文件与 `VERSION`。
 
 ## 1. 项目是什么
 
@@ -35,9 +35,9 @@ LiveContainer「二合一」内置 SideStore 的简体中文翻译 dylib（`phya
 
 ## 6. 状态与验证
 
-- `status.json`（`schemaVersion=5`）：`buildTag`（=VERSION）、`preloadedBeforeLC`、`classicLaunchHookInstalled`、`sideStoreContext`、`sideStoreProcess`、`swiftUITextBridgeHit`、`swiftUIFontBridgeHit`、`checkedAt` 等。Console 过滤 `[SideStoreCN]`，启动日志带 `build=1.3.4`。
+- `status.json`（`schemaVersion=5`）：`buildTag`（=VERSION）、`preloadedBeforeLC`、`classicLaunchHookInstalled`、`sideStoreContext`、`sideStoreProcess`、`swiftUITextBridgeHit`、`swiftUIFontBridgeHit`、`checkedAt` 等。Console 过滤 `[SideStoreCN]`，启动日志带 `build=1.3.5`。
 - 本机无 clang/Xcode：推送前运行 `python3 scripts/check.py`（CI 同一脚本），并人工检查括号平衡与 `switch` case 冒号。
-- 推送/编译只在用户明确要求时执行；`build-macos-26-intel.yml` 为手动触发，`build-macos-15-intel.yml` 推送自动触发；Release 标签 `build-15intel-<n>` / `build-26intel-<n>`。
+- 推送/编译只在用户明确要求时执行；`build-macos-26-intel.yml` 为手动触发，`build-macos-15-intel.yml` 推送自动触发；Release 标签 `build-15intel-<n>` / `build-26intel-<n>`，标题 `SideStoreCN v<版本> · <runner> build #<n>`（两个工作流各自计数，标题必须带 runner 以免同号混淆），创建/复用 Release 时显式 `--latest`。每次发版同步迭代 `VERSION`、`SCNBuildTag`、README 版本徽章与 `build=` 日志标记、AGENTS 最后更新行。
 - 凭据只放在本机环境变量或 CI Secrets 中，禁止写入仓库文件、脚本、文档、提交信息或项目资产；若曾暴露，立即到 GitHub Settings 撤销并轮换。`git push` 被代理阻断时使用 Git Data API（blobs→tree→commit→PATCH refs/heads/main）。
 
 ## 7. 历史教训（不要重犯）

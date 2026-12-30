@@ -6,7 +6,7 @@
 
 [![iOS](https://img.shields.io/badge/iOS-15%2B-000000?style=flat-square&logo=apple&logoColor=white)](https://github.com/phyasiko/SideStoreCN)
 [![Arch](https://img.shields.io/badge/Arch-arm64-2f81f7?style=flat-square)](https://github.com/phyasiko/SideStoreCN)
-[![Version](https://img.shields.io/badge/version-1.3.4-2ea44f?style=flat-square)](https://github.com/phyasiko/SideStoreCN/releases)
+[![Version](https://img.shields.io/badge/version-1.3.5-2ea44f?style=flat-square)](https://github.com/phyasiko/SideStoreCN/releases)
 [![Entries](https://img.shields.io/badge/%E8%AF%8D%E5%BA%93-2%2C045%20%E6%9D%A1-8957e5?style=flat-square)](https://github.com/phyasiko/SideStoreCN)
 [![License](https://img.shields.io/badge/license-MIT-2ea44f?style=flat-square)](LICENSE)
 
@@ -37,12 +37,12 @@ SideStore 界面完整简体中文化；字体处理只作用于设置界面，�
 ## 状态与排查
 
 - 状态文件：`<LC_HOME_PATH>/Documents/SideStoreCN/status.json`（`schemaVersion=5`），含 `buildTag`、`status`、`source`、`translationCount`、`preloadedBeforeLC`、`classicLaunchHookInstalled`、`sideStoreContext`、`sideStoreProcess`、`swiftUITextBridgeHit`、`swiftUIFontBridgeHit`、`checkedAt`。
-- 日志：Console 过滤 `[SideStoreCN]`，启动日志含 `build=1.3.4`。
+- 日志：Console 过滤 `[SideStoreCN]`，启动日志含 `build=1.3.5`。
 - `sideStoreProcess=false` 且 `checkedAt` 不更新：模块未注入 SideStore 进程，请检查路径与插件开关，并确认已重开过 LiveContainer。
 
 ## 构建
 
-`build-macos-15-intel.yml` 在推送 `main` 时自动运行，`build-macos-26-intel.yml` 仅手动触发。流程先执行 `python3 scripts/check.py` 静态检查，再由 `scripts/build.sh` 编译 `arm64` / `iOS 15+` / ad-hoc 签名的 `SideStoreCN.dylib`，校验导出符号与内嵌词库，发布 Release（`build-15intel-<run_number>` / `build-26intel-<run_number>`，附件为 `SideStoreCN.dylib` 与 `SHA256SUMS.txt`）。
+`build-macos-15-intel.yml` 在推送 `main` 时自动运行，`build-macos-26-intel.yml` 仅手动触发。流程先执行 `python3 scripts/check.py` 静态检查，再由 `scripts/build.sh` 编译 `arm64` / `iOS 15+` / ad-hoc 签名的 `SideStoreCN.dylib`，校验导出符号与内嵌词库，发布 Release（标签 `build-15intel-<run_number>` / `build-26intel-<run_number>`，标题 `SideStoreCN v<版本> · <runner> build #<run_number>` 并显式标记为 latest，附件为 `SideStoreCN.dylib` 与 `SHA256SUMS.txt`）。
 
 ## 目录
 

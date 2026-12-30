@@ -71,7 +71,7 @@ static BOOL SCNExternalJSONFound = NO;
 static const NSUInteger SCNSwiftUITextBridgeVersion = 3;
 static const NSUInteger SCNMaxExternalJSONBytes = 8 * 1024 * 1024;
 /// Must match VERSION; written to status.json so diagnostics identify the build.
-static const char SCNBuildTag[] = "1.3.4";
+static const char SCNBuildTag[] = "1.3.5";
 
 /// Per-thread recursion guards for the two localization layers.
 static thread_local int SCNBundleHookDepth = 0;
