@@ -37,8 +37,8 @@ LiveContainer「二合一」内置 SideStore 的简体中文翻译 dylib（`phya
 
 - `status.json`（`schemaVersion=5`）：`buildTag`（=VERSION）、`preloadedBeforeLC`、`classicLaunchHookInstalled`、`sideStoreContext`、`sideStoreProcess`、`swiftUITextBridgeHit`、`swiftUIFontBridgeHit`、`checkedAt` 等。Console 过滤 `[SideStoreCN]`，启动日志带 `build=1.3.5`。
 - 本机无 clang/Xcode：推送前运行 `python3 scripts/check.py`（CI 同一脚本），并人工检查括号平衡与 `switch` case 冒号。
-- 推送/编译只在用户明确要求时执行；`build-macos-26-intel.yml`（优先 runner）推送自动触发，`build-macos-15-intel.yml` 为手动触发；Release 标签 `build-15intel-<n>` / `build-26intel-<n>`，标题 `SideStoreCN v<版本> · <runner> build #<n>`（两个工作流各自计数，标题必须带 runner 以免同号混淆），创建/复用 Release 时显式 `--latest`。每次发版同步迭代 `VERSION`、`SCNBuildTag`、README 版本徽章与 `build=` 日志标记、AGENTS 最后更新行。
-- 发行版列表保持整齐：所有 Release 标题统一 `SideStoreCN v<版本> · <runner> build #<n>`，说明首行统一 `版本 v<版本> · runner <runner> · build #<n> · commit <sha7>`（早期 `build-10`~`build-13` 实际运行在 macos-15-intel，按 15-intel 记）；同一版本、同一 runner 的重复构建只保留最新一次。删除 Release 后 GitHub 可能把 latest 回退到旧版本（清理 v1.3.6+ 时曾回退到 v1.3.2 的 `build-26intel-8`），发版或清理后必须校验 `GET /repos/phyasiko/SideStoreCN/releases/latest`，必要时 `PATCH /releases/{id}` 传 `make_latest: "true"` 重新指定。
+- 推送/编译只在用户明确要求时执行；`build-macos-26-intel.yml`（优先 runner）推送自动触发，`build-macos-15-intel.yml` 为手动触发；Release 标签 `build-15intel-<n>` / `build-26intel-<n>`，标题仅版本号 `v<版本>`（Release 条目上只显示版本号，runner 与 build 号只写在说明首行和标签里），创建/复用 Release 时显式 `--latest`。每次发版同步迭代 `VERSION`、`SCNBuildTag`、README 版本徽章与 `build=` 日志标记、AGENTS 最后更新行。
+- 发行版列表保持整齐：所有 Release 标题统一为版本号 `v<版本>`（不附带 runner 与 build 号），说明首行统一 `版本 v<版本> · runner <runner> · build #<n> · commit <sha7>`（早期 `build-10`~`build-13` 实际运行在 macos-15-intel，按 15-intel 记）；同一版本、同一 runner 的重复构建只保留最新一次。删除 Release 后 GitHub 可能把 latest 回退到旧版本（清理 v1.3.6+ 时曾回退到 v1.3.2 的 `build-26intel-8`），发版或清理后必须校验 `GET /repos/phyasiko/SideStoreCN/releases/latest`，必要时 `PATCH /releases/{id}` 传 `make_latest: "true"` 重新指定。
 - 凭据只放在本机环境变量或 CI Secrets 中，禁止写入仓库文件、脚本、文档、提交信息或项目资产；若曾暴露，立即到 GitHub Settings 撤销并轮换。`git push` 被代理阻断时使用 Git Data API（blobs→tree→commit→PATCH refs/heads/main）。
 
 ## 7. 历史教训（不要重犯）

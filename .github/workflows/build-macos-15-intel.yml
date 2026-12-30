@@ -77,7 +77,7 @@ jobs:
             *) echo "Invalid VERSION: $VERSION" >&2; exit 1 ;;
           esac
           TAG="build-15intel-${RUN_NUM}"
-          TITLE="SideStoreCN v${VERSION} · 15-intel build #${RUN_NUM}"
+          TITLE="v${VERSION}"
           NOTES=$'版本 v'"${VERSION}"$' · runner macos-15-intel · build #'"${RUN_NUM}"$' · commit '"${TARGET_SHA:0:7}"$'\n'
           COUNT="$(python3 -c 'import json; print(len(json.load(open("Resources/zh-Hans.min.json", encoding="utf-8"))["translations"]))')"
           NOTES+=$'arm64 / iOS 15+，内置 '"${COUNT}"$' 条简体中文翻译。适配 LiveContainer 二合一：将固定文件名 SideStoreCN.dylib 放入 Documents/Tweaks/UIAddOns/。本版完整翻译 SideStore，并在设置界面应用 17pt Medium：设置列表行、致谢右侧三个名称（SideStore 团队 / Fabian / Chris）以及设置内 SwiftUI 二级、三级子页；其余页面保持原生字体。不处理版本水印；保留预加载项自动续写与启动/热路径优化。'

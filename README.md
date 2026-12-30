@@ -42,9 +42,9 @@ SideStore 界面完整简体中文化；字体处理只作用于设置界面，�
 
 ## 构建
 
-`build-macos-26-intel.yml`（优先 runner）在推送 `main` 时自动运行，`build-macos-15-intel.yml` 仅手动触发。流程先执行 `python3 scripts/check.py` 静态检查，再由 `scripts/build.sh` 编译 `arm64` / `iOS 15+` / ad-hoc 签名的 `SideStoreCN.dylib`，校验导出符号与内嵌词库，发布 Release（标签 `build-15intel-<run_number>` / `build-26intel-<run_number>`，标题 `SideStoreCN v<版本> · <runner> build #<run_number>` 并显式标记为 latest，附件为 `SideStoreCN.dylib` 与 `SHA256SUMS.txt`）。
+`build-macos-26-intel.yml`（优先 runner）在推送 `main` 时自动运行，`build-macos-15-intel.yml` 仅手动触发。流程先执行 `python3 scripts/check.py` 静态检查，再由 `scripts/build.sh` 编译 `arm64` / `iOS 15+` / ad-hoc 签名的 `SideStoreCN.dylib`，校验导出符号与内嵌词库，发布 Release（标签 `build-15intel-<run_number>` / `build-26intel-<run_number>`，标题仅为版本号 `v<版本>` 并显式标记为 latest，runner / build 号 / commit 写在说明首行，附件为 `SideStoreCN.dylib` 与 `SHA256SUMS.txt`）。
 
-Release 列表统一使用上述标题格式，说明首行为 `版本 v<版本> · runner <runner> · build #<run_number> · commit <sha>`；同一版本、同一 runner 的重复构建只保留最新一次，且只有最新版本带 `Latest` 标记。
+Release 标题只显示版本号（如 `v1.3.5`），不附带 runner 与 build 号；点进 Release 后，说明首行给出 `版本 v<版本> · runner <runner> · build #<run_number> · commit <sha>` 与完整说明。同一版本、同一 runner 的重复构建只保留最新一次，且只有最新版本带 `Latest` 标记。
 
 ## 目录
 

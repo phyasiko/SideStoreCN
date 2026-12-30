@@ -190,10 +190,10 @@ check("release notes count is computed from dictionary",
       all('COUNT="$(python3 -c' in wf and "内置 2045 条" not in wf for wf in (wf15, wf26)))
 check("26-intel is the push-triggered default runner",
       "push:" in wf26 and "workflow_dispatch:" in wf26 and "push:" not in wf15)
-check("15-intel release title carries version and runner",
-      'TITLE="SideStoreCN v${VERSION} · 15-intel build #${RUN_NUM}"' in wf15)
-check("26-intel release title carries version and runner",
-      'TITLE="SideStoreCN v${VERSION} · 26-intel build #${RUN_NUM}"' in wf26)
+check("15-intel release title is version only",
+      'TITLE="v${VERSION}"' in wf15 and "SideStoreCN v" not in wf15)
+check("26-intel release title is version only",
+      'TITLE="v${VERSION}"' in wf26 and "SideStoreCN v" not in wf26)
 check("releases are explicitly marked latest",
       all("--latest" in wf for wf in (wf15, wf26)))
 check("font gate checks main thread",
