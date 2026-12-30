@@ -44,10 +44,11 @@ check("zh-Hans dictionaries identical", full.get("translations") == mini.get("tr
 check("dictionary entry count is 2045", len(full["translations"]) == 2045,
       len(full["translations"]))
 
-# --- runtime scope: v1.2.3 baseline with only the three focused changes ---
+# --- runtime scope: v1.2.3 baseline, lean hot paths ---
 for marker in ["SCNCreditsValueTexts", "SCNFontMatches", "SCNApplyLabelFont",
-               "SCNBlankOverlayText", "SCNShouldBlankVersionOverlayText",
-               "SCNVersionOverlaySuppressed", "SCNWritePreloadEntry",
+               "SCNApplyVersionOverlayTransparency", "SCNVersionOverlayTransparent",
+               "SCNNoteVersionOverlayTransparent", "SCNStatusQueue",
+               "SCNScheduleStatusRefresh", "SCNWritePreloadEntry",
                "SCNSchedulePreloadRearm", "SCNLaunchHomePath",
                "SCNTranslateSwiftUIText", "SCNNotifySwiftUIFontBridge"]:
     check("symbol present: " + marker, marker in mm)
@@ -65,10 +66,27 @@ check("font identity compares fontName", "[font.fontName isEqualToString:target.
 check("no UIFont isEqual on rewritten fonts", "[font isEqual:" not in mm)
 check("attributed rewrite uses NSFontAttributeName", "NSFontAttributeName" in mm)
 
-# Watermark: single space via text replacement, never hidden.
-check("watermark blank is a single space", 'SCNBlankOverlayText = @" "' in mm)
-check("no label/window hiding", "label.hidden" not in mm and "window.hidden" not in mm)
-check("watermark log message", "Version overlay text replaced with a space" in mm)
+# Watermark: only the label's alpha is set to 0; text/frame/window untouched.
+check("watermark transparency is alpha 0",
+      "if (label.alpha != 0.0) label.alpha = 0.0;" in mm)
+check("watermark text replacement removed",
+      all(name not in mm for name in ("SCNBlankOverlayText", "SCNBlankOverlayAttributed",
+                                      "SCNShouldBlankVersionOverlayText")))
+check("no label/window hiding",
+      "label.hidden" not in mm and "window.hidden" not in mm and "self.hidden" not in mm)
+check("watermark log message", "Version overlay label set to alpha 0" in mm)
+
+# Threading & hot-path hygiene.
+check("status writes on one serial queue",
+      'dispatch_queue_create("com.sidestorecn.status", DISPATCH_QUEUE_SERIAL)' in mm)
+check("status refresh is coalesced", "__atomic_exchange_n(&pending, true" in mm)
+init_block = mm.split("static void SCNInitializeDictionary(void)")[-1].split(
+    "#pragma mark - Translation Lookup")[0]
+check("constructor does not write status synchronously",
+      "SCNWriteStatusJSON" not in init_block and "SCNScheduleStatusRefresh();" in init_block)
+check("no global-queue status writes", "dispatch_async(dispatch_get_global_queue" not in mm)
+check("empty labels skip process detection", "if (text.length == 0) return text;" in mm)
+check("settings controller check avoids NSStringFromClass", "NSStringFromClass" not in mm)
 
 # Preload re-arm after main.c consumes the list.
 check("preload re-arm dispatched to main queue",
@@ -83,6 +101,8 @@ for name in ["SCNShouldHideVersionOverlayLabel", "SCNIsCreditsBlockText",
              "SCNDiagRecord", "SCNSetLabelFont", "SCNHookLabelSetFont", "SCNOriginalLabelSetFont",
              "SCNHookViewDidAppear", "SCNReassertTabBarLayout", "SCNSweepAllWindows",
              "SCNRegisterSwiftUICallback", "SCNTranslateSwiftUIKey", "SCNSwiftUIBridgeCallback",
+             "SCNBlankOverlayText", "SCNBlankOverlayAttributed", "SCNShouldBlankVersionOverlayText",
+             "SCNVersionOverlaySuppressed", "SCNNoteVersionOverlaySuppressed", "versionOverlaySuppressed",
              "uiFontMediumHits", "uiFontPolicyVersion", "lateNavTitleFixes"]:
     check("removed symbol absent: " + name, name not in mm)
 for selector in ["@selector(setFont:)", "@selector(viewDidAppear:)", "@selector(didMoveToWindow)"]:
@@ -106,7 +126,7 @@ for name, wf in (("15-intel", wf15), ("26-intel", wf26)):
     check("%s workflow has Static checks" % name, "name: Static checks" in wf)
 
 # Status file fields.
-for field in ["buildTag", "versionOverlaySuppressed", "sideStoreProcess",
+for field in ["buildTag", "versionOverlayTransparent", "sideStoreProcess",
               "preloadedBeforeLC", "swiftUITextBridgeHit", "swiftUIFontBridgeHit"]:
     check("status field: " + field, field in mm and field in readme)
 

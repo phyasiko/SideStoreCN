@@ -108,7 +108,7 @@ jobs:
           TAG="build-26intel-${RUN_NUM}"
           TITLE="SideStoreCN v${VERSION} (Build ${RUN_NUM} · macos-26-intel)"
           NOTES=$'版本 v'"${VERSION}"$' · Build '"${RUN_NUM}"$' · runner macos-26-intel · commit '"${TARGET_SHA:0:7}"$'\n'
-          NOTES+=$'arm64 / iOS 15+，内置 2045 条简体中文翻译。适配 LiveContainer 二合一：将固定文件名 SideStoreCN.dylib 放入 Documents/Tweaks/UIAddOns/。本版回到 v1.2.3 轻量基线：致谢右侧三项改为 Medium、版本水印替换为单个空格、预加载项自动续写。'
+          NOTES+=$'arm64 / iOS 15+，内置 2045 条简体中文翻译。适配 LiveContainer 二合一：将固定文件名 SideStoreCN.dylib 放入 Documents/Tweaks/UIAddOns/。本版沿用 v1.2.3 轻量基线：致谢右侧三项 Medium、版本水印标签透明化（alpha=0）、状态写入合并到后台串行队列、热路径精简、预加载项自动续写。'
           RELEASE_DIR="${RUNNER_TEMP}/sidestorecn-release"
           mkdir -p "$RELEASE_DIR"
           cp dist/SideStoreCN.dylib "$RELEASE_DIR/SideStoreCN.dylib"

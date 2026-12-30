@@ -6,12 +6,12 @@
 
 [![iOS](https://img.shields.io/badge/iOS-15%2B-000000?style=flat-square&logo=apple&logoColor=white)](https://github.com/phyasiko/SideStoreCN)
 [![Arch](https://img.shields.io/badge/Arch-arm64-2f81f7?style=flat-square)](https://github.com/phyasiko/SideStoreCN)
-[![Version](https://img.shields.io/badge/version-1.2.8-2ea44f?style=flat-square)](https://github.com/phyasiko/SideStoreCN/releases)
+[![Version](https://img.shields.io/badge/version-1.2.9-2ea44f?style=flat-square)](https://github.com/phyasiko/SideStoreCN/releases)
 [![Entries](https://img.shields.io/badge/%E8%AF%8D%E5%BA%93-2%2C045%20%E6%9D%A1-8957e5?style=flat-square)](https://github.com/phyasiko/SideStoreCN)
 
 </div>
 
-一个 `.dylib` 模块，将 LiveContainer + SideStore 二合一版中的 SideStore 界面翻译为简体中文；内置完整词库，放入即用。v1.2.8 以 v1.2.3 的轻量实现为基线，只做三项定点修改。
+一个 `.dylib` 模块，将 LiveContainer + SideStore 二合一版中的 SideStore 界面翻译为简体中文；内置完整词库，放入即用。v1.2.9 以 v1.2.3 的轻量实现为基线，精简热路径并把状态写入集中到后台串行队列。
 
 ## 功能
 
@@ -19,9 +19,9 @@
 - **多层翻译**：`NSBundle` 与 `CFBundleCopyLocalizedString` 双层本地化钩子，叠加 `UILabel` / `UIButton` / 导航与标签标题 / 通知文本 / 输入框与搜索栏占位符 / 富文本 / 分段控件 / Storyboard 钩子，仅作用于 SideStore 相关 Bundle。
 - **SwiftUI 覆盖**：对内置 `SideStoreApp.framework` 重绑定 `Text` / `LocalizedStringKey` 导入（设置二级及更深页面）与 `Font.system` / `Font.headline` 工厂（15–18pt semibold/bold 映射为 medium，`headline` 映射为 17pt medium）。
 - **字体微调**：设置顶层列表行（`SettingsViewController` 内 `boldSystem 17pt`）改为 17pt Medium；致谢区右侧三个名称（SideStore 团队 / Fabian (thdev) / Chris (LitRitt)）改为同字号 Medium。账户字段与致谢左侧四个角色标签保持原样。
-- **版本水印**：LiveContainer 注入的 `LC …, SS … / iOS …, 机型` 标签文本替换为单个空格（不隐藏 label，不改窗口层级），避免与底部标签栏重叠并保持启动布局稳定。
+- **版本水印**：LiveContainer 注入的 `LC …, SS … / iOS …, 机型` 标签只做透明化（`alpha = 0`），不改文字、不改帧、不改窗口层级或 `hidden`。
 - **首次进入即可用**：预加载项 `Library/preloadLibraries.txt` 会在每次启动完成 `main.c` 消费后自动续写，内置 SideStore 在首次进入时即被注入并翻译。
-- **轻量**：查表先按长度与首字符快速拒绝；普通标签在字符串集合查找与两次字体属性读取后即返回；不 hook `setFont:`、`viewDidAppear:`、渲染或排版热路径，不做定时补扫。
+- **轻量**：普通标签先按 17pt 字号与首字符快速拒绝；查表按长度与首字符白名单跳过已译文本；`status.json` 写入合并到单一后台串行队列并去抖，构造器不在主线程写盘；不 hook `setFont:`、`viewDidAppear:`、渲染或排版热路径，不做定时补扫。
 
 ## 安装
 
@@ -34,10 +34,10 @@
 
 ## 状态与排查
 
-- 状态文件：`<LC_HOME_PATH>/Documents/SideStoreCN/status.json`（`schemaVersion=2`），字段包括 `buildTag`（须与 `VERSION` 一致）、`status`、`source`、`translationCount`、`preloadedBeforeLC`、`classicLaunchHookInstalled`、`sideStoreContext`、`sideStoreProcess`、`swiftUITextBridgeVersion` / `swiftUITextBridgeHit`、`swiftUIFontBridgeVersion` / `swiftUIFontBridgeHit`、`versionOverlaySuppressed`、`checkedAt`。
-- 日志：Console 过滤 `[SideStoreCN]`（启动日志含 `build=1.2.8`）。
+- 状态文件：`<LC_HOME_PATH>/Documents/SideStoreCN/status.json`（`schemaVersion=3`），字段包括 `buildTag`（须与 `VERSION` 一致）、`status`、`source`、`translationCount`、`preloadedBeforeLC`、`classicLaunchHookInstalled`、`sideStoreContext`、`sideStoreProcess`、`swiftUITextBridgeVersion` / `swiftUITextBridgeHit`、`swiftUIFontBridgeVersion` / `swiftUIFontBridgeHit`、`versionOverlayTransparent`、`checkedAt`。
+- 日志：Console 过滤 `[SideStoreCN]`（启动日志含 `build=1.2.9`）。
 - `sideStoreProcess=false` 且 `checkedAt` 不更新：模块未加载进 SideStore 进程，检查路径、插件开关，并确认安装后已重开过 LiveContainer。
-- `versionOverlaySuppressed=true` 表示水印文本已替换为空格。
+- `versionOverlayTransparent=true` 表示水印标签已设为透明（`alpha = 0`）。
 
 ## 构建
 
